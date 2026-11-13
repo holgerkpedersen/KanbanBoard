@@ -453,12 +453,16 @@ def _existing_card_for_create(msg: dict[str, Any], store: Any) -> str | None:
     source_id = msg.get("source_id", "")
     mapped = resolve_id(source_id) if source_id else None
     candidates: list[str] = [str(msg.get("target_ref") or "")]
-    if mapped:
-        candidates.append(str(mapped))
+    # ``locations`` before the map: an issue created FROM a card must link
+    # that original card even if the map already points at a mirror/echo card
+    # (the 2026-11-13 duplicate-card repair).  A missing location falls
+    # through to the map.
     issue = _payload_of(msg) or {}
     for loc in issue.get("locations") or []:
         if isinstance(loc, str) and loc.startswith("kanban:"):
             candidates.append(loc.split(":", 1)[1])
+    if mapped:
+        candidates.append(str(mapped))
     for candidate in candidates:
         if candidate and store.get_card(candidate) is not None:
             return candidate

@@ -762,6 +762,25 @@ def test_issue_create_for_card_in_locations_links_instead_of_cloning(store):
     assert ks.resolve_id("iss-from-card") == "card-orig"
 
 
+def test_issue_create_repairs_a_map_pointing_at_the_duplicate(store):
+    """Locations win over a map entry that points at the echo duplicate.
+
+    The 2026-11-13 failure left the map pointing at the ``harnessfix`` clone.
+    A retried create must re-link the issue to the ORIGINAL card (locations)
+    instead of treating the clone as authoritative.
+    """
+    _seed_card(store, "card-orig", title="Color red - false positive")
+    _seed_card(store, "card-dupe", title="Color red - false positive")
+    ks.link_ids("iss-from-card", "card-dupe")
+    msg = _envelope("iss-from-card", title="Color red - false positive")
+    msg["payload"]["locations"] = ["kanban:card-orig"]
+
+    assert ks._apply_issue_create(msg, store) is True
+
+    assert ks.resolve_id("iss-from-card") == "card-orig"
+    assert len(store.get_all_cards()) == 2, "no third card may be created"
+
+
 def test_issue_create_echo_keeps_board_stable_across_repeated_polls(store):
     """Repeated echoes must not grow the board — no unbounded ping-pong."""
     _seed_card(store, "card-orig")
