@@ -440,6 +440,31 @@ def _resolve_card_id_for_message(msg: dict[str, Any]) -> tuple[str | None, str, 
     return None, "unmapped", mapped_card_id
 
 
+def _existing_card_for_create(msg: dict[str, Any], store: Any) -> str | None:
+    """Return the card an ``issue_create`` already refers to, if any.
+
+    Driven by the same sources as ``_resolve_card_id_for_message`` but checking
+    that the card still EXISTS.  The payload ``locations`` matter: an issue
+    created from a Kanban card carries ``kanban:<card id>``, and the mirror
+    message Agent1 sends back must link that card instead of creating a second
+    one.  The old create path only consulted the id map, so every issue that
+    originated from a card was duplicated on the board.
+    """
+    source_id = msg.get("source_id", "")
+    mapped = resolve_id(source_id) if source_id else None
+    candidates: list[str] = [str(msg.get("target_ref") or "")]
+    if mapped:
+        candidates.append(str(mapped))
+    issue = _payload_of(msg) or {}
+    for loc in issue.get("locations") or []:
+        if isinstance(loc, str) and loc.startswith("kanban:"):
+            candidates.append(loc.split(":", 1)[1])
+    for candidate in candidates:
+        if candidate and store.get_card(candidate) is not None:
+            return candidate
+    return None
+
+
 def _apply_issue_create(msg: dict[str, Any], store: Any) -> bool:
     """Create a Kanban card from an Agent1 issue CREATE message.
 
@@ -458,16 +483,20 @@ def _apply_issue_create(msg: dict[str, Any], store: Any) -> bool:
     # straight back here.  Without this check that echo would add a *second*
     # card for the same issue; the second card maps to the same issue, so the
     # next poll would echo again and the board would grow without bound.
+    # The payload's ``kanban:<id>`` location covers the common case where the
+    # issue was created FROM an existing card: link that card, never clone it.
     source_id = msg.get("source_id", "") or issue.get("id", "")
-    if source_id:
-        existing_card_id = resolve_id(source_id)
-        if existing_card_id and store.get_card(existing_card_id) is not None:
-            logger.info(
-                "issue_create: card %s already exists for issue %s, ignoring echo",
-                existing_card_id,
-                source_id,
-            )
-            return True
+    existing_card_id = _existing_card_for_create(msg, store)
+    if existing_card_id:
+        if source_id:
+            link_ids(source_id, existing_card_id)
+        logger.info(
+            "issue_create: card %s already exists for issue %s, linked instead "
+            "of creating an echo card",
+            existing_card_id,
+            source_id,
+        )
+        return True
 
     status = _status_of(issue)
     target_frame_id = _resolve_frame_id(store, ISSUE_TO_FRAME.get(status, "Ideas"))

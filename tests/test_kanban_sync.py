@@ -745,6 +745,23 @@ def test_issue_create_echo_for_known_issue_does_not_add_second_card(store):
     assert ks.resolve_id("iss-echo") == "card-orig", "mapping must be untouched"
 
 
+def test_issue_create_for_card_in_locations_links_instead_of_cloning(store):
+    """An issue created FROM a card carries ``kanban:<id>``: never clone it.
+
+    History (2026-11-13): the create path consulted only the id map, so the
+    echo of an issue that originated on the board added a second card (system
+    ``harnessfix``) beside the original (system ``Agent1``).
+    """
+    _seed_card(store, "card-orig", title="Color red - false positive")
+    msg = _envelope("iss-from-card", title="Color red - false positive")
+    msg["payload"]["locations"] = ["kanban:card-orig"]
+
+    assert ks._apply_issue_create(msg, store) is True
+
+    assert _only_card(store).id == "card-orig", "the existing card must be reused"
+    assert ks.resolve_id("iss-from-card") == "card-orig"
+
+
 def test_issue_create_echo_keeps_board_stable_across_repeated_polls(store):
     """Repeated echoes must not grow the board — no unbounded ping-pong."""
     _seed_card(store, "card-orig")
