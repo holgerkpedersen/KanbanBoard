@@ -15,6 +15,7 @@ in the wrong column and made ``issue_resolve`` a silent no-op:
 """
 import json
 import sys
+import threading
 import uuid
 from pathlib import Path
 
@@ -621,6 +622,54 @@ def test_id_map_round_trips_through_shared_file(tmp_path, monkeypatch):
     assert ks.resolve_id("card-1") == "iss-1"
 
 
+def test_save_id_map_survives_a_stale_fixed_temp_name(tmp_path, monkeypatch):
+    """Regression: the writer used the FIXED ``.card_id_map.json.tmp``.
+
+    A leftover temp file (or a concurrent writer sharing the name) made the
+    second ``write_text`` fail with PermissionError.  In ``_apply_issue_create``
+    that happened AFTER the card was added, so every retry of the unconsumed
+    message added another duplicate card.  Writes must use a unique temp name.
+    """
+    target = tmp_path / ".card_id_map.json"
+    (tmp_path / ".card_id_map.json.tmp").mkdir()  # cannot be opened for writing
+    monkeypatch.setattr(ks, "CARD_ID_MAP_PATH", target)
+
+    ks.link_ids("iss-blocked", "card-blocked")
+
+    assert ks.resolve_id("iss-blocked") == "card-blocked"
+    assert json.loads(target.read_text(encoding="utf-8"))["iss-blocked"] == "card-blocked"
+
+
+def test_save_id_map_is_safe_under_concurrent_writers(tmp_path, monkeypatch):
+    """Two writers (Agent1 bridge / a second Kanban process) must not collide.
+
+    The fixed temp name made one of them raise; unique temps + a single atomic
+    replace keep every write valid (last writer wins the map, as before).
+    """
+    target = tmp_path / ".card_id_map.json"
+    monkeypatch.setattr(ks, "CARD_ID_MAP_PATH", target)
+    barrier = threading.Barrier(4)
+    errors: list[BaseException] = []
+
+    def worker(index: int) -> None:
+        try:
+            barrier.wait()
+            for item in range(10):
+                ks.link_ids(f"iss-{index}-{item}", f"card-{index}-{item}")
+        except BaseException as exc:  # noqa: BLE001 - recorded, asserted below
+            errors.append(exc)
+
+    threads = [threading.Thread(target=worker, args=(i,)) for i in range(4)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+
+    assert errors == []
+    data = json.loads(target.read_text(encoding="utf-8"))
+    assert isinstance(data, dict) and data
+
+
 def test_queue_names_describe_direction_not_side():
     """Both repos must agree on which queue carries which direction.
 
@@ -646,6 +695,25 @@ def _envelope(issue_id, title="Echoed issue"):
         "source_id": issue_id,
         "payload": {"id": issue_id, "title": title, "status": "open"},
     }
+
+
+def test_issue_create_links_before_adding_the_card(store, monkeypatch):
+    """A failed map write must not leave an unlinked card behind.
+
+    The message is only consumed on success, so a card added before the link
+    is retried and duplicated on every cycle.  Linking first keeps the board
+    unchanged when the shared map cannot be written.
+    """
+    before = len(store.get_all_cards())
+
+    def _locked(source_id, target_id):
+        raise PermissionError("shared map locked by another writer")
+
+    monkeypatch.setattr(ks, "link_ids", _locked)
+    with pytest.raises(PermissionError):
+        ks._apply_issue_create(_envelope("iss-link-fails"), store)
+    assert len(store.get_all_cards()) == before
+    assert ks.resolve_id("iss-link-fails") is None
 
 
 def _seed_card(store, card_id, title="Original card"):

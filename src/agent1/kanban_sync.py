@@ -27,7 +27,7 @@ from __future__ import annotations
 import json
 import logging
 import os
-import shutil
+import tempfile
 import threading
 import time
 from datetime import datetime, timezone
@@ -184,18 +184,58 @@ def _load_id_map() -> dict[str, str]:
     return {}
 
 
+def _replace_id_map(tmp_name: str, id_map_path: Path) -> None:
+    """Atomically replace the shared map, retrying transient Windows locks.
+
+    ``os.replace`` is a rename (atomic on both NTFS and POSIX).  A short
+    ``PermissionError`` here is a sharing violation from an antivirus/indexer
+    that briefly opened the destination, so retry with backoff; a persistent
+    failure propagates and the inbound message is retried later.
+    """
+    last: OSError | None = None
+    for attempt in range(6):
+        try:
+            os.replace(tmp_name, id_map_path)
+            return
+        except PermissionError as exc:
+            last = exc
+            time.sleep(0.05 * (attempt + 1))
+    if last is not None:
+        raise last
+
+
+#: Serialises writers inside this process.  Cross-process safety comes from the
+#: unique temp file + atomic replace (Agent1's bridge writes the same map).
+_ID_MAP_LOCK = threading.Lock()
+
+
 def _save_id_map(mapping: dict[str, str]) -> None:
-    """Save the issue↔card bidirectional mapping (shared with Agent1)."""
+    """Save the shared issue↔card mapping atomically and concurrently safely.
+
+    The old writer used a FIXED temp name (``.card_id_map.json.tmp``).  Two
+    writers — the Agent1 bridge (which already uses a unique name) or a second
+    Kanban process — made Windows refuse the second open with PermissionError.
+    A unique temp file removes the shared name; the atomic replace keeps the
+    map readable in full at every moment.
+    """
     id_map_path = CARD_ID_MAP_PATH
-    tmp = id_map_path.with_suffix(id_map_path.suffix + ".tmp")
-    tmp.write_text(
-        json.dumps(mapping, indent=2, ensure_ascii=False) + "\n",
-        encoding="utf-8",
-    )
-    try:
-        tmp.replace(id_map_path)
-    except OSError:
-        shutil.copy2(str(tmp), str(id_map_path))
+    id_map_path.parent.mkdir(parents=True, exist_ok=True)
+    payload = json.dumps(mapping, indent=2, ensure_ascii=False) + "\n"
+    with _ID_MAP_LOCK:
+        fd, tmp_name = tempfile.mkstemp(
+            prefix=id_map_path.name + ".", suffix=".tmp", dir=str(id_map_path.parent)
+        )
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as fh:
+                fh.write(payload)
+                fh.flush()
+                os.fsync(fh.fileno())
+            _replace_id_map(tmp_name, id_map_path)
+        finally:
+            try:
+                os.unlink(tmp_name)
+            except OSError:
+                pass
 
 
 def link_ids(source_id: str, target_id: str) -> None:
@@ -449,13 +489,16 @@ def _apply_issue_create(msg: dict[str, Any], store: Any) -> bool:
         system="harnessfix",
     )
 
-    store.add_card(card, target_frame_id)
-
-    # Record ID mapping: issue_id → card_id, so a later issue_update /
-    # issue_resolve carrying only the issue id can find this card.
-    source_id = msg.get("source_id", "") or issue.get("id", "")
+    # Record the ID mapping BEFORE adding the card.  The map is the only
+    # idempotency key for a retried issue_create: if the write fails after the
+    # card exists, the unconsumed message is retried and would add a duplicate
+    # card every cycle.  Linking first makes a failed map write leave the
+    # board untouched.  A stale map entry whose card was never added is
+    # harmless — the next create sees store.get_card() is None and relinks.
     if source_id:
         link_ids(source_id, card.id)
+
+    store.add_card(card, target_frame_id)
 
     logger.info("Applied issue_create: card %s for issue %s", card.id, source_id)
     return True
