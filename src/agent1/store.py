@@ -202,8 +202,12 @@ class BoardStore:
             if frame and card.id not in frame.card_ids:
                 frame.card_ids.append(card.id)
 
-        # Repair the card status of a board written before the move check.
-        if self._repair_card_statuses():
+        # Repair state a board written by an older build can still carry: a
+        # status that disagrees with its column, and a parent id that names a
+        # card which no longer exists.
+        repaired = self._repair_card_statuses()
+        repaired += self._repair_parent_ids()
+        if repaired:
             self._save()
 
     def _repair_card_statuses(self) -> int:
@@ -228,6 +232,62 @@ class BoardStore:
             if decision.status_changed and decision.status in VALID_STATUSES:
                 card.status = decision.status
                 repaired += 1
+        return repaired
+
+    def _detach_card(self, card_id: str) -> bool:
+        """Remove ``card_id`` from the board and reparent its children.
+
+        A child's ``parent_id`` names a card, so deleting that card without
+        touching the children leaves every one of them pointing at an id that
+        can never be resolved: the card renders, but the tree view cannot
+        expand it and it can never be selected through its parent.  Children
+        therefore inherit the deleted card's own ``parent_id`` -- the branch
+        closes up, exactly as the card's issue asks -- and a card that was at
+        the top level hands its children an empty parent, lifting them there.
+
+        Returns ``True`` when the card existed.  The caller saves.
+        """
+        card = self._cards.pop(card_id, None)
+        if card is None:
+            return False
+        for child in self._cards.values():
+            if child.parent_id == card_id:
+                child.parent_id = card.parent_id
+        return True
+
+    def _repair_parent_ids(self) -> int:
+        """Drop parent references that cannot resolve; return how many.
+
+        Repair only what is provably broken.  A card whose parent is *missing*
+        cannot say where it belonged, so it is lifted to the top level rather
+        than guessed at -- the deleted card's own parent is not recorded
+        anywhere once the card is gone.  The same pass cuts a card that names
+        itself, and any longer cycle, because a cycle makes the tree walk
+        non-terminating.
+        """
+        repaired = 0
+        for card in self._cards.values():
+            if card.parent_id and card.parent_id not in self._cards:
+                card.parent_id = ""
+                repaired += 1
+
+        # Break cycles: walk each chain, and cut the link that returns to a
+        # card already seen on it.
+        for card in self._cards.values():
+            if not card.parent_id:
+                continue
+            seen = {card.id}
+            current = card
+            while current.parent_id:
+                nxt = self._cards.get(current.parent_id)
+                if nxt is None:
+                    break
+                if nxt.id in seen:
+                    current.parent_id = ""
+                    repaired += 1
+                    break
+                seen.add(nxt.id)
+                current = nxt
         return repaired
 
     # ---- frames ------------------------------------------------------------
@@ -311,7 +371,7 @@ class BoardStore:
                         if card.id not in dest.card_ids:
                             dest.card_ids.append(card.id)
                 else:
-                    self._cards.pop(card_id, None)
+                    self._detach_card(card_id)
             self._frames.pop(frame_id, None)
             if frame_id in self._frame_order:
                 self._frame_order.remove(frame_id)
@@ -371,7 +431,8 @@ class BoardStore:
 
     def delete_card(self, card_id: str) -> None:
         with self._lock:
-            self._cards.pop(card_id, None)
+            if not self._detach_card(card_id):
+                return
             for frame in self._frames.values():
                 if card_id in frame.card_ids:
                     frame.card_ids.remove(card_id)

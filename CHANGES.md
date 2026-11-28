@@ -2,6 +2,36 @@
 
 All notable changes to this board app are documented here, newest first.
 
+## 2026-11-28 (latest) — Fix: deleting a card no longer strands its children
+
+- **Problem.** `BoardStore.delete_card` removed the card from `_cards` and from
+  every frame's `card_ids`, but never looked at the cards that named it as
+  `parent_id`. Every child of a deleted card kept pointing at an id that no
+  longer resolved: the card still rendered, but the tree view could not expand
+  it and it could never be reached through its parent. The frame-delete path
+  had the same hole, since deleting a frame deletes its cards.
+- **Fix.** A single `_detach_card` now owns card removal, and both `delete_card`
+  and `delete_frame` (the delete-cards branch) go through it, so the two paths
+  cannot drift apart. A child inherits the deleted card's own `parent_id` — the
+  branch closes up — and a child of a top-level card is lifted to the top level
+  with an empty parent, which is what the card's issue asks for.
+- **Boards already affected are repaired on load.** `_load` now also calls
+  `_repair_parent_ids()`, which drops a `parent_id` that cannot resolve, cuts a
+  card that names itself, and breaks a longer cycle (a cycle makes the tree walk
+  non-terminating). It repairs only what is provably broken: a card whose
+  parent is missing cannot say where it belonged, so it is lifted to the top
+  level rather than guessed at.
+- **Same saving rule as the status repair.** The repair rides on `_load`, not a
+  file watcher, and `_load` persists only when a counter reports a real change,
+  so a rebuilt store cannot loop on its own writes.
+- **Tests.** `tests/test_store_orphan_parents.py` drives the real `BoardStore`:
+  reparenting to the grandparent, lifting children of a top-level card, the
+  general no-orphan invariant, two children at once, persistence across a
+  reload, load-time repair of older orphans, a self-parent, a two-card cycle,
+  and frame deletion. Nine of the ten failed before the fix.
+- **Live board.** Audited the live board for the defect: 0 orphan parents and
+  0 bad `frame_id`s across 39 cards, so only the delete path needed the fix.
+
 ## 2026-11-28 (latest) — Fix: a card already on the board keeps its status in step
 
 - **Problem.** The move check keeps `Card.status` in step with the destination
