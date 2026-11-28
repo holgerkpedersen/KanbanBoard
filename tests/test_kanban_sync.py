@@ -1207,3 +1207,75 @@ def test_cli_store_registry_pointing_at_missing_file_is_none(tmp_path, monkeypat
     BoardRegistry(path=str(data_dir / "active.json")).set_active("ghost")
 
     assert ks._cli_store(None) is None
+
+
+# ---------------------------------------------------------------------------
+# The silent first-frame fallback must be loud
+# ---------------------------------------------------------------------------
+
+def test_resolve_frame_id_warns_when_it_falls_back(store, caplog):
+    """A title with no matching column is filed into the first frame.
+
+    The fallback itself is intentional (a board seeded with other labels must
+    still work), but it was *silent*: an issue that went ``in-progress`` on a
+    board without an "On-going" column was filed into "Ideas" with nothing
+    anywhere saying so.  The card then disagreed with its own status badge and
+    no operator could see why.  Behaviour is unchanged; the fallback warns.
+    """
+    import logging
+
+    with caplog.at_level(logging.WARNING, logger=ks.__name__):
+        resolved = ks._resolve_frame_id(store, "no-such-column")
+
+    assert resolved == store.get_all_frames()[0].id  # behaviour unchanged
+    messages = [r.getMessage() for r in caplog.records if r.levelno >= logging.WARNING]
+    assert any("no-such-column" in m for m in messages), caplog.text
+    assert any("first frame" in m for m in messages), caplog.text
+
+
+def test_resolve_frame_id_is_quiet_on_an_exact_or_alias_match(store, caplog):
+    """The common paths must not emit warnings, or the log becomes noise."""
+    import logging
+
+    with caplog.at_level(logging.WARNING, logger=ks.__name__):
+        assert ks._resolve_frame_id(store, "Ideas") is not None
+        assert ks._resolve_frame_id(store, "Finished") is not None
+        own_id = store.get_all_frames()[0].id
+        assert ks._resolve_frame_id(store, own_id) == own_id
+
+    assert [r for r in caplog.records if r.levelno >= logging.WARNING] == []
+
+
+def test_resolve_frame_id_is_quiet_on_an_empty_board(caplog):
+    """No frames is a caller-side condition already warned about."""
+    import logging
+
+    empty = BoardStore(path=None)
+    with caplog.at_level(logging.WARNING, logger=ks.__name__):
+        assert ks._resolve_frame_id(empty, "Ideas") is None
+    assert [r for r in caplog.records if r.levelno >= logging.WARNING] == []
+
+
+def test_issue_update_warns_when_the_column_is_missing(tmp_path, caplog):
+    """End to end: the drift that motivated this change is now visible.
+
+    A board with no "On-going" column files an ``in-progress`` issue into
+    "Ideas".  That is the documented degradation, but the warning is what
+    turns a silent wrong column into a diagnosable one.
+    """
+    import logging
+
+    board = BoardStore(path=str(tmp_path / "narrow.json"))
+    board.add_frame(Frame(id="only", title="Ideas"))
+    card = Card(id="c1", title="t", text="body", frame_id="only", status="open")
+    board.add_card(card, "only")
+
+    with caplog.at_level(logging.WARNING, logger=ks.__name__):
+        changed = ks._sync_card_to_issue_status(board, card, "in-progress")
+
+    assert changed is True
+    placed = board.get_card("c1")
+    assert placed.frame_id == "only"   # still filed where it was
+    assert placed.status == "in-progress"
+    warned = [r.getMessage() for r in caplog.records if r.levelno >= logging.WARNING]
+    assert any("On-going" in m for m in warned), caplog.text

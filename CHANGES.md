@@ -2,7 +2,27 @@
 
 All notable changes to this board app are documented here, newest first.
 
-## 2026-11-28 (latest) — Fix: an issue update moves the card's column, not just its badge
+## 2026-11-28 (latest) — Fix: the silent first-frame fallback now warns
+
+- **Problem.** `_resolve_frame_id` falls back to the board's *first* frame when
+  no column matches the requested title. The fallback itself is right — a board
+  whose author renamed the columns still has to receive synced cards — but it
+  was **silent**. On a board with no "On-going" column, an issue that went
+  `in-progress` was filed into "New": the column and the status badge disagreed
+  and nothing anywhere said why. The card looked mis-synced; the board was only
+  missing a column.
+- **Fix.** The fallback logs a warning naming the requested column, the frame it
+  used instead and that frame's id. **The return value is unchanged**, so no
+  caller behaves differently and every board that works today keeps working —
+  the degradation just stops being invisible. The exact-title and alias paths
+  stay quiet, and an empty board stays quiet too (the callers already warn about
+  that case), so routine syncs produce no log noise.
+- **Verified on the real path.** A store with no `On-going` column logs
+  `frame 'On-going' has no matching column on this board; falling back to the
+  first frame 'New' (f-new)`; the same call against `data/board-agent1.json`,
+  which has every column, resolves all three titles cleanly and warns nothing.
+
+## 2026-11-28 — Fix: an issue update moves the card's column, not just its badge
 
 - **Problem.** The `issue_update` path translated the issue's status into
   `Card.status` — the badge — but never touched `Card.frame_id`, the column the

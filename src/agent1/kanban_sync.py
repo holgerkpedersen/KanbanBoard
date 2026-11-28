@@ -307,6 +307,14 @@ def _resolve_frame_id(store: Any, title: str) -> str | None:
     Cards are stored against frame ids, so a hard-coded title can never be
     used directly.  Tries the exact title, then known aliases, and finally
     falls back to the board's first frame.
+
+    The fallback is deliberate — a board whose author renamed the columns
+    still has to receive synced cards somewhere — but it is also how a card
+    lands in the *wrong* column with nothing said.  An issue that went
+    ``in-progress`` on a board with no "On-going" column was filed into
+    "Ideas", and the only symptom was a card whose column disagreed with its
+    own status badge.  So the fallback warns: the return value is unchanged,
+    but the reason a card sits where it does is now in the log.
     """
     frames = store.get_all_frames()
     if not frames:
@@ -317,7 +325,16 @@ def _resolve_frame_id(store: Any, title: str) -> str | None:
         for frame in frames:
             if frame.title.strip().lower() == candidate.strip().lower():
                 return frame.id
-    return frames[0].id
+    fallback = frames[0]
+    logger.warning(
+        "frame %r has no matching column on this board; falling back to the "
+        "first frame %r (%s). Add a %r column to file these cards correctly.",
+        title,
+        fallback.title,
+        fallback.id,
+        title,
+    )
+    return fallback.id
 
 
 def _status_of(issue: dict[str, Any]) -> str:

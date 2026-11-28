@@ -177,6 +177,19 @@ status echo — the skip is logged instead.
 Child cards emitted per work item carry their own status badge too, but keep
 their parent's frame: hierarchy beats column routing.
 
+### When a column is missing, say so
+
+A board that has no column for a status still receives the card: the resolver
+falls back to the board's first frame, because a board whose author renamed the
+columns should not silently stop syncing. That fallback used to be invisible,
+which made a *missing column* look like a sync bug — an `in-progress` issue filed
+into "New" disagreed with its own badge and nothing recorded why.
+
+The fallback now logs a warning with the requested column, the frame used
+instead and its id. The resolved frame is unchanged, so this only makes an
+existing degradation diagnosable. Exact-title and alias matches, and the
+empty-board case the callers already handle, stay quiet.
+
 ## Tests
 
 ```bash
