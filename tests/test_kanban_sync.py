@@ -338,6 +338,74 @@ def test_issue_resolve_stale_map_entry_returns_false(store):
     ) is False
 
 
+def test_issue_resolve_stale_map_entry_falls_back_to_live_location(store):
+    """A stale map entry must fall back to the payload's live ``kanban:`` card.
+
+    Real failure this covers (card ``caf17c34…``): a duplicate-card repair
+    deleted the mirror card ``99d73a5f…`` but left ``.card_id_map.json``
+    pointing the issue at it.  ``_apply_issue_resolve`` trusted the map, found
+    no card, returned False on every attempt, and the queue dead-lettered
+    after ``MAX_RETRIES`` — while the issue's real card sat open in "New".
+    The payload still named the live card, so that location is the answer.
+    """
+    ks._apply_issue_create(
+        {
+            "op": "issue_create",
+            "source_id": "iss-live",
+            "payload": {"title": "real card", "status": "open"},
+        },
+        store,
+    )
+    card = _only_card(store)
+    # The duplicate-card repair: the issue now maps to a card that is gone.
+    ks.link_ids("iss-live", "card-deleted-by-repair")
+
+    ok = ks._apply_issue_resolve(
+        {
+            "op": "issue_resolve",
+            "source_id": "iss-live",
+            "payload": {
+                "disposition": "resolved",
+                "locations": [f"kanban:{card.id}"],
+            },
+        },
+        store,
+    )
+
+    assert ok is True, "stale map entry must not fail the resolve"
+    assert _frame_title(store, card) == "Finished"
+    assert store.get_card(card.id).status == "done"
+
+
+def test_issue_update_stale_map_entry_falls_back_to_live_location(store):
+    """``issue_update`` shares the resolver, so it needs the same fallback."""
+    ks._apply_issue_create(
+        {
+            "op": "issue_create",
+            "source_id": "iss-live-u",
+            "payload": {"title": "before", "status": "open"},
+        },
+        store,
+    )
+    card = _only_card(store)
+    ks.link_ids("iss-live-u", "card-deleted-by-repair")
+
+    ok = ks._apply_issue_update(
+        {
+            "op": "issue_update",
+            "source_id": "iss-live-u",
+            "payload": {
+                "title": "after",
+                "locations": [f"kanban:{card.id}"],
+            },
+        },
+        store,
+    )
+
+    assert ok is True
+    assert store.get_card(card.id).title == "after"
+
+
 def test_untracked_resolve_does_not_dead_letter_the_queue(store, tmp_path, monkeypatch):
     """The quiet no-op must not churn the queue into dead letters.
 

@@ -490,7 +490,21 @@ def _payload_of(msg: dict[str, Any], *, require_title: bool = False) -> dict[str
     return payload
 
 
-def _resolve_card_id_for_message(msg: dict[str, Any]) -> tuple[str | None, str, str | None]:
+def _location_card_ids(msg: dict[str, Any]) -> list[str]:
+    """Card ids named by ``kanban:<id>`` entries in the payload's locations."""
+    issue = _payload_of(msg)
+    if not isinstance(issue, dict):
+        return []
+    ids: list[str] = []
+    for loc in (issue.get("locations") or []):
+        if isinstance(loc, str) and loc.startswith("kanban:"):
+            ids.append(loc.split(":", 1)[1])
+    return ids
+
+
+def _resolve_card_id_for_message(
+    msg: dict[str, Any], store: Any = None
+) -> tuple[str | None, str, str | None]:
     """Resolve the Kanban card id referenced by an issue message.
 
     Returns ``(card_id, origin, mapped_card_id)``.  ``origin`` tells the
@@ -503,6 +517,13 @@ def _resolve_card_id_for_message(msg: dict[str, Any]) -> tuple[str | None, str, 
 
     The origin is used to distinguish a permanent "untracked card" no-op
     from a loud anomaly where a mapped card should exist.
+
+    When *store* is given, a map entry pointing at a card that no longer
+    exists falls back to a live ``kanban:`` location instead of resolving to
+    the dead id.  The id map outlives the cards it names — a duplicate-card
+    repair deletes a mirror card but leaves the issue keyed to it — and a
+    resolve that trusted the stale entry failed on every attempt until it was
+    dead-lettered, while the issue's real card sat open on the board.
     """
     source_id = msg.get("source_id", "")
     target_ref = msg.get("target_ref", "")
@@ -511,14 +532,24 @@ def _resolve_card_id_for_message(msg: dict[str, Any]) -> tuple[str | None, str, 
     if target_ref:
         return target_ref, "target_ref", mapped_card_id
 
+    location_ids = _location_card_ids(msg)
+
     if mapped_card_id:
+        if store is not None and store.get_card(mapped_card_id) is None:
+            for location_id in location_ids:
+                if location_id != mapped_card_id and store.get_card(location_id) is not None:
+                    logger.info(
+                        "stale id map: source %s pointed at missing card %s; "
+                        "using live location %s instead",
+                        source_id,
+                        mapped_card_id,
+                        location_id,
+                    )
+                    return location_id, "locations", mapped_card_id
         return mapped_card_id, "map", mapped_card_id
 
-    issue = _payload_of(msg)
-    if isinstance(issue, dict):
-        for loc in (issue.get("locations") or []):
-            if isinstance(loc, str) and loc.startswith("kanban:"):
-                return loc.split(":", 1)[1], "locations", mapped_card_id
+    if location_ids:
+        return location_ids[0], "locations", mapped_card_id
 
     return None, "unmapped", mapped_card_id
 
@@ -646,7 +677,7 @@ def _apply_issue_update(msg: dict[str, Any], store: Any) -> bool:
     if not source_id and not target_ref:
         return False
 
-    card_id, origin, mapped_card_id = _resolve_card_id_for_message(msg)
+    card_id, origin, mapped_card_id = _resolve_card_id_for_message(msg, store)
 
     if not card_id:
         if source_id:
@@ -737,7 +768,7 @@ def _apply_issue_resolve(msg: dict[str, Any], store: Any) -> bool:
     if not source_id and not target_ref:
         return False
 
-    card_id, origin, mapped_card_id = _resolve_card_id_for_message(msg)
+    card_id, origin, mapped_card_id = _resolve_card_id_for_message(msg, store)
 
     if not card_id:
         # A resolve for a source this board never created (no map entry, no
