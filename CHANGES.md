@@ -2,7 +2,32 @@
 
 All notable changes to this board app are documented here, newest first.
 
-## 2026-11-28 (latest) — Fix: a synced issue's card keeps its status in step
+## 2026-11-28 (latest) — Fix: a long card description is readable in the tree view
+
+- **Problem.** The tree view cut every description at 120 characters
+  (`node.text.substring(0, 120) + "…"`). The rest of the text was already in the
+  payload but had no way to be reached, so any card whose description ran past
+  one line ended in an ellipsis and was unreadable in `/tree-view`. The board
+  view had never had this limit.
+- **Fix.** `static/treeview.js` follows the board's pattern
+  (`PREVIEW_MAX_CHARS` = 2000 in `static/main.js`): a bounded prefix goes into
+  the DOM, and clicking the preview swaps in the whole text in place. The full
+  value is looked up by card id through `data-card-text-id`, so a very large
+  description neither rides in an HTML attribute nor becomes a huge text node.
+- **Two traps closed.** `.text-preview` is claimed by the click handler *before*
+  the row toggle (and added to the `[data-card-id], .card-copy` exclusion list),
+  or reading a description would fold the card away. `static/style.css` clamps
+  the preview to 6 lines with `overflow-wrap: anywhere`, since one unbroken
+  token would otherwise widen the card past its column.
+- **Stays ES5.** The renderer keeps its no-arrow-function, no-template-literal
+  contract, so the IE-mode webviews that `test_tree_view_html_stays_es5`
+  guards keep working.
+- **Tests.** `test_tree_preview_is_not_cut_at_120_chars` pins that the fixed
+  120-char cut is gone and that the click path renders the full text;
+  `test_tree_preview_is_clamped_and_expandable` pins the CSS half — a bound
+  with no expand affordance leaves the text unreadable, which is the defect.
+
+## 2026-11-28 (later) — Fix: a synced issue's card keeps its status in step
 
 - **Problem.** `kanban_sync` set a `[status:...]` *tag* but never `Card.status`,
   the field the board actually renders. Cards arriving from Agent1 therefore
@@ -28,7 +53,7 @@ All notable changes to this board app are documented here, newest first.
   `test_issue_update_follows_the_issue_status`). All four were confirmed to
   fail with the status assignments reverted and to pass with the fix.
 
-## 2026-11-28 (later) — Feature: a card move is verified, and checked against its column
+## 2026-11-28 (earlier) — Feature: a card move is verified, and checked against its column
 
 - **Problem.** Dragging a card reported success without ever reading the card
   back, and nothing kept a card's `status` in step with the column it was

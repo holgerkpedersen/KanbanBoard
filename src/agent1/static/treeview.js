@@ -35,6 +35,16 @@
     return window.CardSearch ? CardSearch.localDateOf(iso) || "" : "";
   }
 
+  // How much of a description is put in the DOM before the user asks for the
+  // rest. Matches the board's bound (see PREVIEW_MAX_CHARS in main.js): the
+  // preview is a prefix, and clicking it swaps in the whole text.
+  var PREVIEW_MAX_CHARS = 2000;
+
+  function previewText(text) {
+    var full = text == null ? "" : String(text);
+    return full.length > PREVIEW_MAX_CHARS ? full.slice(0, PREVIEW_MAX_CHARS) : full;
+  }
+
   // ---- State --------------------------------------------------------------
   var state = {
     frames: [], // [{ frame_id, frame_title, parents: [nodes...] }]
@@ -115,15 +125,21 @@
         "</div>";
     }
 
-    // Shorten text preview to first 120 chars, honouring the shared
-    // "show descriptions" toggle used by the board view.
+    // Description preview, honouring the shared "show descriptions" toggle used
+    // by the board view. It used to be cut to the first 120 characters, which
+    // silently dropped the rest of a longer description with no way to reach
+    // it. Only a bounded prefix goes into the DOM (a megabyte description must
+    // not become a megabyte text node), and clicking the preview expands it to
+    // the whole text in place — the same behaviour as the board. The full value
+    // is looked up by card id on click, so it never rides in an attribute.
     var textPreview = "";
     if (node.text && !isChild && state.showDescriptions) {
-      var shortText =
-        node.text.length > 120
-          ? escHtml(node.text.substring(0, 120)) + "…"
-          : escHtml(node.text);
-      textPreview = '<div class="text-preview">' + shortText + "</div>";
+      textPreview =
+        '<div class="text-preview" data-card-text-id="' +
+        escHtml(node.id) +
+        '">' +
+        escHtml(previewText(node.text)) +
+        "</div>";
     }
 
     var html = "";
@@ -551,13 +567,33 @@
       // neither must a click inside a nested child card — the child blocks sit
       // inside the parent's markup, so without this guard clicking a child
       // would fold away the whole subtree.
-      var tool = e.target.closest ? e.target.closest("[data-card-id], .card-copy") : null;
+      var tool = e.target.closest ? e.target.closest("[data-card-id], .card-copy, .text-preview") : null;
       if (!tool && !(e.target.closest && e.target.closest(".card-child"))) {
         var row = e.target.closest ? e.target.closest(".card-parent") : null;
         if (row && row.getAttribute("data-toggle") === "1") {
           toggleChildren(row);
           return;
         }
+      }
+
+      // Description preview: expand in place. It sits inside the row, so it is
+      // claimed above before the row toggle, or reading a long description
+      // would fold the card away. The DOM only ever holds a bounded prefix, so
+      // expanding looks the full text up by card id and swaps it in.
+      var preview = e.target.closest ? e.target.closest(".text-preview") : null;
+      if (preview) {
+        e.stopPropagation();
+        var textCard = state.cards[preview.getAttribute("data-card-text-id")];
+        var fullText = textCard && textCard.text ? String(textCard.text) : "";
+        var shortText = previewText(fullText);
+        if (preview.classList.contains("expanded")) {
+          preview.classList.remove("expanded");
+          if (shortText !== fullText) preview.textContent = shortText;
+        } else {
+          preview.classList.add("expanded");
+          if (shortText !== fullText) preview.textContent = fullText;
+        }
+        return;
       }
 
       // Copy button: copy the card ID, confirm briefly.

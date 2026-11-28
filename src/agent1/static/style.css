@@ -508,6 +508,35 @@ html, body {
 
 .card-tools { position: absolute; top: 6px; right: 6px; display: none; gap: 2px; }
 .card:hover .card-tools { display: flex; }
+/* The tree view renders a card's description in full; this preview is what
+   keeps a very long paste (logs, issue bodies) from stretching the column.
+   The whole text is in the DOM, so clicking the preview expands it in place
+   (treeview.js adds .expanded) instead of the text being cut away in JS.
+   `overflow-wrap: anywhere` is required too: one unbroken 100k-character
+   token would otherwise widen the card past the column. */
+.text-preview {
+  color: var(--muted);
+  font-size: 12px;
+  margin: 2px 0 4px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  cursor: pointer;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 6;
+  line-clamp: 6;
+  overflow: hidden;
+}
+.text-preview.expanded {
+  display: block;
+  -webkit-line-clamp: unset;
+  line-clamp: unset;
+  overflow: visible;
+  max-height: 60vh;
+  overflow-y: auto;
+  cursor: auto;
+}
+
 /* Tree view cards carry the same tools as board cards: edit and delete. */
 .card-parent, .card-child { position: relative; }
 .card-parent:hover .card-tools,

@@ -370,3 +370,71 @@ def test_tree_view_wires_toggles_without_inline_handlers():
     assert 'closest(".card-child")' in js, (
         "a click inside a nested child card must not collapse its parent"
     )
+
+
+def test_tree_preview_is_not_cut_at_120_chars():
+    """A card description must be readable in full from the tree view.
+
+    The live regression: the renderer shortened the preview with
+    ``node.text.substring(0, 120)`` and threw the rest away, so a card whose
+    description was longer than one line of text simply ended in "…" with no
+    way to reach the remainder — the data was in the payload but unreachable.
+
+    The board solved the same problem with a bounded prefix that expands on
+    click (``previewText`` / ``PREVIEW_MAX_CHARS`` in ``main.js``). The tree
+    view now follows it: a bounded prefix goes into the DOM, and the click
+    handler swaps in the whole description, so the bound is a rendering
+    limit, never a data limit.
+    """
+    js = RENDERER.read_text(encoding="utf-8")
+
+    assert "substring(0, 120)" not in js, (
+        "the fixed 120-character cut drops the rest of the description"
+    )
+    assert "previewText(node.text)" in js, (
+        "the preview must go through the bounding helper"
+    )
+    assert "PREVIEW_MAX_CHARS" in js, "the preview bound must be a named constant"
+
+    body = re.search(r"function previewText\(.*?\n  \}", js, re.S)
+    assert body, "previewText must exist in treeview.js"
+    assert "slice(" in body.group(0), "the preview must be a prefix, not a full copy"
+
+    # The full text must be reachable: the click handler looks the card up by
+    # id and swaps the whole description in (and back out again).
+    handler = re.search(r'closest\("\.text-preview"\).*?return;', js, re.S)
+    assert handler, "the renderer must wire the preview click"
+    assert "stopPropagation" in handler.group(0), (
+        "without it the click also collapses the card row"
+    )
+    assert "data-card-text-id" in js, (
+        "the preview must carry the card id so the click can find the full text"
+    )
+    assert "textContent = fullText" in handler.group(0), (
+        "expanding must render the whole description, not the prefix"
+    )
+
+
+def test_tree_preview_is_clamped_and_expandable():
+    """The full description must not stretch the tree column.
+
+    Rendering the whole text is only safe because the preview is clamped to a
+    few lines in CSS and expands on click, exactly like ``.card-text`` on the
+    board. ``overflow-wrap: anywhere`` matters too: one unbroken token would
+    otherwise widen the card past the column.
+    """
+    css = (
+        Path(__file__).resolve().parents[1]
+        / "src" / "agent1" / "static" / "style.css"
+    ).read_text(encoding="utf-8")
+
+    block = re.search(r"\.text-preview\s*\{(.*?)\}", css, re.S)
+    assert block, "the tree preview needs a .text-preview rule"
+    block = block.group(1)
+    assert "-webkit-line-clamp" in block, "the preview must clamp to a few lines"
+    assert "overflow-wrap: anywhere" in block, (
+        "one unbroken token would otherwise widen the card past the column"
+    )
+    assert ".text-preview.expanded" in css, (
+        "the clamped preview must be expandable, or the rest stays unreadable"
+    )
