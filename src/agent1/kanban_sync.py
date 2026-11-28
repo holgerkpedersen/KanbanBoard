@@ -345,6 +345,63 @@ def _board_status_for_issue(issue_status: str) -> str:
     return issue_status if issue_status in VALID_STATUSES else "open"
 
 
+def _sync_card_to_issue_status(store: Any, card: Any, issue_status: str) -> bool:
+    """Keep a card's status **and** column in step with one issue status.
+
+    ``Card.status`` and ``Card.frame_id`` are two registrations of the same
+    workflow state: the badge and the column the card sits in.  The update
+    path rewrote the badge and left the card in its old frame, so an issue
+    that went ``in-progress`` showed the right status while still sitting in
+    "Ideas" — the drift this function closes.  Agent1 knows only the status,
+    so the column is derived from it through ``ISSUE_TO_FRAME``, the same
+    table the create and resolve paths already use.
+
+    Returns True when the card changed.  Changing *both* in one place is the
+    point: writing the status alone (the old behaviour) leaves the two
+    registrations disagreeing, which is worse than moving neither.
+
+    Three rules, so the sync cannot do something a user's drag is forbidden
+    to do (see ``move_check.plan_move``):
+
+    * a status with no column on this board makes no claim — nothing changes;
+    * only a real *transition* moves a card.  A status echo (the issue still
+      carries the status the card already shows) must not pull the card out
+      of a column the user chose, so an unchanged status is a no-op;
+    * finished work is never reopened by a status echo: a ``done`` card is
+      left alone even when the issue still claims an earlier status, and the
+      skip is logged rather than applied silently.
+
+    ``card.status`` is read as the *pre-update* value: the caller must not
+    overwrite it before calling.
+    """
+    if issue_status not in ISSUE_TO_FRAME:
+        # No column exists for this status, so it carries no opinion about
+        # where the card belongs. Also stops an unrecognised status from
+        # being defaulted to "open" and silently reopening work.
+        return False
+
+    board_status = _board_status_for_issue(issue_status)
+    previous = getattr(card, "status", "")
+    if not board_status or board_status == previous:
+        return False  # a status echo is not a move
+
+    if previous == "done" and board_status != "done":
+        logger.info(
+            "issue_update: card %s is done; not reopening it for a status "
+            "echo from %s",
+            getattr(card, "id", "?"),
+            issue_status,
+        )
+        return False
+
+    target_title = ISSUE_TO_FRAME.get(issue_status)
+    target_frame_id = _resolve_frame_id(store, target_title) if target_title else None
+    card.status = board_status
+    if target_frame_id and getattr(card, "frame_id", "") != target_frame_id:
+        store.move_card(card.id, target_frame_id)
+    return True
+
+
 def issue_to_card_data(issue: dict[str, Any]) -> dict[str, Any]:
     """Convert an Agent1 issue dict into Kanban card payload data."""
     # Combine evidence and suggested_approach with a delimiter
@@ -646,7 +703,6 @@ def _apply_issue_update(msg: dict[str, Any], store: Any) -> bool:
             updated = True
 
     new_status = _status_of(issue)
-    board_status = _board_status_for_issue(new_status)
     if data.get("tags"):
         # Keep exactly one [status:...] trace tag, in the issue's vocabulary.
         tags = [t for t in (getattr(card, "tags", []) or []) if not t.startswith("[status:")]
@@ -656,8 +712,14 @@ def _apply_issue_update(msg: dict[str, Any], store: Any) -> bool:
         updated = True
     # The status field drives the board, so it has to follow the issue too.
     # Setting only the tag left an updated issue reading "open" on its card.
-    if board_status and board_status != card.status:
-        card.status = board_status
+    # Status AND column are updated together, in one place: they are two
+    # registrations of one workflow state, so writing the badge alone leaves
+    # the card claiming "in-progress" while sitting in "Ideas". The helper
+    # reads ``card.status`` as the pre-update value, so it must run before
+    # anything else overwrites the field — and it, not this function, decides
+    # whether the status may change at all (an unchanged status is a no-op,
+    # and finished work is never reopened).
+    if new_status and _sync_card_to_issue_status(store, card, new_status):
         updated = True
 
     if updated:
@@ -849,9 +911,20 @@ def _apply_child_card_create(msg: dict[str, Any], store: Any) -> bool:
     # disposition in `status`). Also carry op/issue_id in the tags for trace.
     tags = list(payload.get("tags") or [])
     status = payload.get("status")
+    child_status = ""
     if isinstance(status, str) and status:
         tags = [t for t in tags if not t.startswith("[status:")]
         tags.append(f"[status:{status}]")
+        # The tag is only a trace; the badge the board renders comes from
+        # ``Card.status``.  Setting the tag alone left a resolved child card
+        # reading "open" — the same field/tag drift the parent path had.
+        # Only a status the board has a vocabulary for is converted, so an
+        # unrecognised disposition stays on the tag instead of being
+        # flattened to "open".  The child deliberately stays in its parent's
+        # frame (hierarchy wins over column routing), so this sets the field
+        # without moving the card.
+        if status in ISSUE_TO_FRAME:
+            child_status = _board_status_for_issue(status)
     op = payload.get("op")
     if isinstance(op, str) and op and not any(t.startswith("[op:") for t in tags):
         tags.append(f"[op:{op}]")
@@ -888,8 +961,20 @@ def _apply_child_card_create(msg: dict[str, Any], store: Any) -> bool:
         # re-emission carries only its own trace tags, and replacing the list
         # wholesale drops the user's free-text tags.  The merge is de-duped so
         # the same tag never stacks up across emissions.
-        merged = list(getattr(existing, "tags", []) or []) + _with_source(tags, source_id)
+        # Status tags are the exception to merging: ``[status:a]`` and
+        # ``[status:b]`` are different strings, so de-duping keeps BOTH and the
+        # card ends up carrying its whole status history.  The newest status
+        # replaces the old one, exactly like ``Card.status``.
+        merged = [
+            t
+            for t in (getattr(existing, "tags", []) or [])
+            if not t.startswith("[status:")
+        ] + _with_source(tags, source_id)
         existing.tags = _dedupe_tags(merged)
+        # A re-emission that carries a new disposition must move the badge
+        # too, so the child card does not keep reporting its first status.
+        if child_status and child_status != getattr(existing, "status", ""):
+            existing.status = child_status
         existing.updated_at = now_iso()
         store.update_card(existing)
         logger.info(
@@ -906,6 +991,9 @@ def _apply_child_card_create(msg: dict[str, Any], store: Any) -> bool:
         frame_id=frame_id,
         parent_id=parent_id,
         tags=_with_source(tags, source_id),
+        # The parent's frame decides the column; the status field carries the
+        # child's own workflow state so the badge matches its [status:] tag.
+        status=child_status or "open",
         # Authored by Agent1 (the issue's own work card), not by a system
         # called "harnessfix" — that was the package name, and the card purge
         # discards any card carrying it.

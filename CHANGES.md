@@ -2,6 +2,41 @@
 
 All notable changes to this board app are documented here, newest first.
 
+## 2026-11-28 (latest) — Fix: an issue update moves the card's column, not just its badge
+
+- **Problem.** The `issue_update` path translated the issue's status into
+  `Card.status` — the badge — but never touched `Card.frame_id`, the column the
+  card sits in. The two are separate registrations of one workflow state, so an
+  issue that went `in-progress` rendered the right badge while the card stayed
+  in **Ideas**. Resolving *did* move the card (via `move_card`), which made the
+  gap look like a rendering bug instead of a sync bug.
+- **Fix.** `_sync_card_to_issue_status` now writes both fields in one place,
+  deriving the column from the status through `ISSUE_TO_FRAME` — the same table
+  the create and resolve paths already use.
+- **Three rules, inherited from `move_check.plan_move`.** A status with no
+  column on this board carries no opinion and changes nothing; an *unchanged*
+  status is an echo, not a move, so it cannot pull a card out of a column the
+  user chose by dragging it; and finished work is never reopened by a late
+  status echo — the skip is logged rather than applied silently.
+- **Same defect class in the child cards.** `_apply_child_card_create` stamped
+  the `[status:...]` trace tag but left `Card.status` at its default, so a
+  resolved child card read `open` next to a tag saying it was resolved. The
+  badge is now set on both the create and re-emission branches, for statuses the
+  board has a vocabulary for only — an unrecognised disposition stays on the tag
+  instead of being flattened to `open`. The child keeps its parent's frame:
+  hierarchy beats column routing.
+- **Re-emission no longer stacks status history.** `[status:a]` and
+  `[status:b]` are different strings, so de-duping kept both and a card ended up
+  carrying every status it had ever had. The newest status now replaces the old
+  one, matching `Card.status`.
+- **Tests.** `tests/test_sync_status_frame_agree.py` drives the real
+  `_apply_issue_create`/`_apply_issue_update`/`_apply_issue_resolve` and child
+  paths over a real `BoardStore`: every `ISSUE_TO_FRAME` status filing into its
+  column, a backwards move that is not finished work, the echo guard, finished
+  work not reopened, an unmapped status, a board missing the target column, and
+  the child-card badge, re-emission, frame and unknown-disposition cases.
+  `kanban_sync`'s full suite (388 tests) passes.
+
 ## 2026-11-28 (latest) — Fix: deleting a card no longer strands its children
 
 - **Problem.** `BoardStore.delete_card` removed the card from `_cards` and from

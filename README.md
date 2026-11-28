@@ -159,6 +159,24 @@ drag — the board belongs to the user:
 The verdict is applied server-side and shown in the browser as a corner notice,
 so the card and the workflow agree even when the user never opens the modal.
 
+### The same rule on the sync path
+
+Agent1 sends issue status, not columns, so `kanban_sync` derives the column
+from the status through the same `ISSUE_TO_FRAME` table the create and resolve
+paths use, and writes `status` **and** `frame_id` together in one place
+(`_sync_card_to_issue_status`). Writing the badge alone left the two
+registrations disagreeing: the card claimed `in-progress` while still sitting
+in "Ideas".
+
+It inherits the move check's rules, so a sync can never do what a drag is
+forbidden to do: an unmapped status makes no claim and changes nothing, an
+unchanged status is an *echo* rather than a move (so it cannot pull a card out
+of a column the user chose), and finished work is never reopened by a late
+status echo — the skip is logged instead.
+
+Child cards emitted per work item carry their own status badge too, but keep
+their parent's frame: hierarchy beats column routing.
+
 ## Tests
 
 ```bash
