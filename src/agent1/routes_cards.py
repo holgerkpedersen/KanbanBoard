@@ -12,6 +12,7 @@ import uuid
 
 from .store import BoardStore
 from .models import Card, now_iso, VALID_STATUSES
+from .move_check import plan_move
 from .security import (
     validate_card_title,
     validate_card_text,
@@ -27,6 +28,21 @@ def _get_kanban_sync():
         return kanban_sync
     except ImportError:
         return None
+
+
+def _dedupe_card_tags(tags: list[str]) -> list[str]:
+    """De-duplicate card tags (case-insensitive, order preserved).
+
+    Cards accumulate tags from the UI *and* from Agent1 sync emissions; the
+    same tag must never appear twice on one card.  The de-dupe lives in
+    ``kanban_sync`` (the shared writer); this is the thin route-side wrapper
+    that keeps the import lazy — without the module the list passes through
+    unchanged.
+    """
+    kb = _get_kanban_sync()
+    if kb is None:
+        return list(tags)
+    return kb._dedupe_tags(tags)  # noqa: SLF001 — package-internal helper
 
 
 def _should_sync() -> bool:
@@ -92,7 +108,9 @@ def create_card_blueprint(store: BoardStore) -> Blueprint:
         except ValueError as exc:
             return jsonify({"error": str(exc)}), 400
         raw_tags = data.get("tags", [])
-        tags = [str(t) for t in raw_tags] if isinstance(raw_tags, list) else []
+        tags = _dedupe_card_tags(
+            [str(t) for t in raw_tags] if isinstance(raw_tags, list) else []
+        )
         parent_id = data.get("parent_id", "")
         if not isinstance(parent_id, str):
             parent_id = ""
@@ -178,7 +196,7 @@ def create_card_blueprint(store: BoardStore) -> Blueprint:
                 return jsonify({"error": str(exc)}), 400
         if "tags" in data:
             raw_tags = data["tags"]
-            card.tags = (
+            card.tags = _dedupe_card_tags(
                 [str(t) for t in raw_tags] if isinstance(raw_tags, list) else []
             )
         if "status" in data:
@@ -279,15 +297,33 @@ def create_card_blueprint(store: BoardStore) -> Blueprint:
             return jsonify({"error": "not found"}), 404
         data: Dict[str, Any] = request.get_json(silent=True) or {}
         fid = data.get("frame_id")
-        if not isinstance(fid, str) or store.get_frame(fid) is None:
+        moved_frame = store.get_frame(fid) if isinstance(fid, str) else None
+        if moved_frame is None:
             return jsonify({"error": "invalid frame"}), 400
         index = data.get("index")
         index = index if isinstance(index, int) else None
         # A move counts as a change to the card: refresh updated_at. The
         # store's move_card looks up this same card object and persists it.
         card.updated_at = now_iso()
+
+        # Verify (and repair) the card's own status against the destination
+        # column *before* the move is reported.  A card's frame says where it
+        # is and its status says where it is in the workflow; nothing used to
+        # keep the two in step, so a card dragged to "Finished" still claimed
+        # to be "open".  The decision is advisory — it is applied to the card
+        # but a questionable move is never refused.
+        coach = plan_move(card, moved_frame.title)
+        if coach.status_changed:
+            card.status = coach.status
+
         if not store.move_card(card_id, fid, index):
             return jsonify({"error": "move failed"}), 400
+
+        # Read the card back rather than trusting the request: a move that did
+        # not take effect must not be reported as success.
+        verified = store.get_card(card_id)
+        if verified is None or verified.frame_id != fid:
+            return jsonify({"error": "move verification failed"}), 409
 
         # Enqueue card move to Agent1 if sync is enabled.
         # The frame *title* travels with the opaque frame id: Agent1 maps a
@@ -297,17 +333,19 @@ def create_card_blueprint(store: BoardStore) -> Blueprint:
         if _should_sync():
             kb = _get_kanban_sync()
             if kb:
-                moved_frame = store.get_frame(fid)
                 kb.enqueue({
                     "op": "card_move",
                     "source_id": card.id,
                     "payload": {
                         "frame_id": fid,
-                        "frame_title": moved_frame.title if moved_frame else "",
+                        "frame_title": moved_frame.title,
                         "status": card.status,
                     },
                 })
 
-        return apply_security_headers(jsonify(card.to_dict()))
+        body = card.to_dict()
+        body["verified"] = True
+        body["coach"] = coach.to_dict()
+        return apply_security_headers(jsonify(body))
 
     return bp

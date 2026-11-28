@@ -34,7 +34,10 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict
 
-from .models import now_iso
+from .models import VALID_STATUSES, now_iso
+# The column → status table lives in one place (``move_check``) so the sync and
+# the move route cannot disagree about what a column means.
+from .move_check import column_status
 
 logger = logging.getLogger(__name__)
 
@@ -328,6 +331,20 @@ def _status_of(issue: dict[str, Any]) -> str:
     return "open"
 
 
+def _board_status_for_issue(issue_status: str) -> str:
+    """Translate an Agent1 issue status into the board's own status vocabulary.
+
+    Agent1 says ``resolved``/``wontfix`` where the board says ``done``, so the
+    status is derived through the destination column (``ISSUE_TO_FRAME`` ->
+    ``column_status``) rather than copied across.  Anything the table has no
+    opinion on falls back to ``open``, the same default ``Card`` carries.
+    """
+    implied = column_status(ISSUE_TO_FRAME.get(issue_status, "Ideas"))
+    if implied:
+        return implied
+    return issue_status if issue_status in VALID_STATUSES else "open"
+
+
 def issue_to_card_data(issue: dict[str, Any]) -> dict[str, Any]:
     """Convert an Agent1 issue dict into Kanban card payload data."""
     # Combine evidence and suggested_approach with a delimiter
@@ -350,7 +367,11 @@ def issue_to_card_data(issue: dict[str, Any]) -> dict[str, Any]:
         "title": issue["title"],
         "text": text,
         "tags": tags,
-        "system": "harnessfix",
+        # "harnessfix" is Agent1's Python package name, not an external system.
+        # Stamping it here labelled every mirrored issue as a foreign system
+        # (which the card purge now discards outright).  The authoring system
+        # of a card built from an Agent1 issue is Agent1.
+        "system": "Agent1",
         # Carried through so Kanban can nest this card under a parent card.
         "parent_id": issue.get("parent_id") or issue.get("parent_card_id") or "",
     }
@@ -366,6 +387,11 @@ def card_to_issue_data(card: dict[str, Any]) -> dict[str, Any]:
     if "\n\n---\n" in text:
         evidence, _, suggested_approach = text.partition("\n\n---\n")
         suggested_approach = suggested_approach.lstrip()
+    else:
+        # No "evidence / approach" delimiter: the whole description is the
+        # evidence. Without this the text was dropped on the floor, so a card
+        # synced to Agent1 arrived with an empty issue body.
+        evidence = text
 
     category = "general"
     severity = "low"
@@ -503,15 +529,26 @@ def _apply_issue_create(msg: dict[str, Any], store: Any) -> bool:
         return True
 
     status = _status_of(issue)
-    target_frame_id = _resolve_frame_id(store, ISSUE_TO_FRAME.get(status, "Ideas"))
+    target_title = ISSUE_TO_FRAME.get(status, "Ideas")
+    target_frame_id = _resolve_frame_id(store, target_title)
     if target_frame_id is None:
         logger.warning("issue_create: board has no frames, cannot place card")
         return False
 
     # Build card with proper tags
-    tags = [t for t in data["tags"] if not t.startswith("[status:")]  # remove old status tag
+    tags = _dedupe_tags(
+        # Drop any stale [status:...] tag: the status is a field on the card,
+        # and a tag carrying it too renders the status twice on the board.  The
+        # prefix is "[status:" — "[status:]" matches no tag at all.
+        [t for t in data["tags"] if not t.startswith("[status:")]
+    )
     from .models import Card
     import uuid
+    # The card's status must agree with the column it is filed into.  Without
+    # this the card kept the "open" default, so an issue filed as planned
+    # landed in "Planned" while still claiming to be open — the same
+    # column/status incoherence the move route guards against.
+    card_status = _board_status_for_issue(status)
     card = Card(
         id=uuid.uuid4().hex,
         title=data["title"],
@@ -519,7 +556,10 @@ def _apply_issue_create(msg: dict[str, Any], store: Any) -> bool:
         frame_id=target_frame_id,
         parent_id=str(data.get("parent_id") or ""),
         tags=tags,
-        system="harnessfix",
+        status=card_status,
+        # Agent1 built this card from its own issue; "harnessfix" (the package
+        # name) was the wrong label and the purge discards cards carrying it.
+        system="Agent1",
     )
 
     # Record the ID mapping BEFORE adding the card.  The map is the only
@@ -606,12 +646,18 @@ def _apply_issue_update(msg: dict[str, Any], store: Any) -> bool:
             updated = True
 
     new_status = _status_of(issue)
+    board_status = _board_status_for_issue(new_status)
     if data.get("tags"):
-        # Remove old status tag, add new one
+        # Keep exactly one [status:...] trace tag, in the issue's vocabulary.
         tags = [t for t in (getattr(card, "tags", []) or []) if not t.startswith("[status:")]
         if new_status:
             tags.append(f"[status:{new_status}]")
-        card.tags = tags
+        card.tags = _dedupe_tags(tags)
+        updated = True
+    # The status field drives the board, so it has to follow the issue too.
+    # Setting only the tag left an updated issue reading "open" on its card.
+    if board_status and board_status != card.status:
+        card.status = board_status
         updated = True
 
     if updated:
@@ -683,12 +729,17 @@ def _apply_issue_resolve(msg: dict[str, Any], store: Any) -> bool:
         logger.warning("issue_resolve: could not move card %s to Finished", card_id)
         return False
 
-    # Update status tag
+    # Keep exactly one [status:...] trace tag, in the issue's own vocabulary.
     tags = [t for t in (getattr(card, "tags", []) or []) if not t.startswith("[status:")]
     payload = msg.get("payload")
     disposition = payload.get("disposition", "resolved") if isinstance(payload, dict) else "resolved"
     tags.append(f"[status:{disposition}]")
-    card.tags = tags
+    card.tags = _dedupe_tags(tags)
+    # Moving the card to Finished is only half the story: ``move_card`` sets
+    # ``frame_id`` and leaves ``status`` alone, so a resolved issue's card sat
+    # in Finished still claiming to be open.  Closing work always means
+    # ``done`` on this board, whatever Agent1 calls the disposition.
+    card.status = _board_status_for_issue(disposition or "resolved")
     store.update_card(card)
 
     logger.info("Applied issue_resolve: moved card %s to Finished", card_id)
@@ -697,13 +748,38 @@ def _apply_issue_resolve(msg: dict[str, Any], store: Any) -> bool:
 
 # --- Inbound processor ---------------------------------------------------------
 
+def _dedupe_tags(tags: list[str]) -> list[str]:
+    """Return *tags* with duplicates removed, order preserved.
+
+    Cards accumulate trace tags (``[status:...]``, ``[op:...]``, ``[issue:...]``,
+    ``[session:...]``, ``[source:...]``) on every sync emission; if a writer
+    appends without checking, the same tag stacks up and the board renders it
+    twice.  Matching is case-insensitive for text tags (the first spelling
+    wins); non-string entries pass through untouched.
+    """
+    out: list[str] = []
+    seen: set[str] = set()
+    for t in tags:
+        if isinstance(t, str):
+            key = t.strip().lower()
+            if key in seen:
+                continue
+            seen.add(key)
+            out.append(t)
+        else:
+            # Non-string value (stray int/None from a malformed payload):
+            # drop it — a card tag is a string by contract.
+            continue
+    return out
+
+
 def _with_source(tags: list[str], source_id: str) -> list[str]:
     """Add the ``[source:<id>]`` tag that ties a child card to its work item."""
     if not source_id:
-        return list(tags)
+        return _dedupe_tags(list(tags))
     out = [t for t in tags if not t.startswith("[source:")]
     out.append(f"[source:{source_id}]")
-    return out
+    return _dedupe_tags(out)
 
 
 def _find_child_by_source(store: Any, parent_id: str, source_id: str) -> Any:
@@ -808,7 +884,12 @@ def _apply_child_card_create(msg: dict[str, Any], store: Any) -> bool:
         existing.title = title or existing.title
         if text:
             existing.text = text
-        existing.tags = tags
+        # Merge with the child's existing tags instead of overwriting them: a
+        # re-emission carries only its own trace tags, and replacing the list
+        # wholesale drops the user's free-text tags.  The merge is de-duped so
+        # the same tag never stacks up across emissions.
+        merged = list(getattr(existing, "tags", []) or []) + _with_source(tags, source_id)
+        existing.tags = _dedupe_tags(merged)
         existing.updated_at = now_iso()
         store.update_card(existing)
         logger.info(
@@ -825,7 +906,10 @@ def _apply_child_card_create(msg: dict[str, Any], store: Any) -> bool:
         frame_id=frame_id,
         parent_id=parent_id,
         tags=_with_source(tags, source_id),
-        system="harnessfix",
+        # Authored by Agent1 (the issue's own work card), not by a system
+        # called "harnessfix" — that was the package name, and the card purge
+        # discards any card carrying it.
+        system="Agent1",
     )
 
     store.add_card(child, frame_id)

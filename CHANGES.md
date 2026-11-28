@@ -2,6 +2,150 @@
 
 All notable changes to this board app are documented here, newest first.
 
+## 2026-11-28 (latest) — Fix: a synced issue's card keeps its status in step
+
+- **Problem.** `kanban_sync` set a `[status:...]` *tag* but never `Card.status`,
+  the field the board actually renders. Cards arriving from Agent1 therefore
+  all read `open`: an issue filed as `planned` landed in the **Planned** column
+  still claiming to be `open`, an update to `in-progress` only changed a tag,
+  and a resolved issue was moved to **Finished** by `move_card` (which rewrites
+  `frame_id` and nothing else) while its card stayed `open`.
+- **Fix.** One helper, `_board_status_for_issue`, translates Agent1's issue
+  vocabulary into the board's through the destination column
+  (`ISSUE_TO_FRAME` -> `move_check.column_status`), so `resolved`/`wontfix`
+  become `done`. Create, update and resolve all set `status` from it; the tag
+  stays as the trace record of what Agent1 said.
+- **Same defect class.** `_apply_issue_create` filtered stale status tags with
+  `startswith("[status:]")`, which no tag ever equals — the prefix is
+  `"[status:"`. The create, update and resolve paths now share `_dedupe_tags`
+  (and `_with_source`), so a re-emitted card cannot stack the same trace tag
+  twice, and a child card re-emission merges tags instead of overwriting the
+  user's own.
+- **Tests.** Four cases in `tests/test_kanban_sync.py`
+  (`test_issue_create_does_not_duplicate_status_as_a_tag`,
+  `test_issue_resolve_sets_done_status_not_just_a_tag`,
+  `test_issue_resolve_wontfix_also_sets_done_status`,
+  `test_issue_update_follows_the_issue_status`). All four were confirmed to
+  fail with the status assignments reverted and to pass with the fix.
+
+## 2026-11-28 (later) — Feature: a card move is verified, and checked against its column
+
+- **Problem.** Dragging a card reported success without ever reading the card
+  back, and nothing kept a card's `status` in step with the column it was
+  dropped into. A card dragged to "Finished" still claimed to be `open`, the
+  status sent to Agent1 in the sync payload was the stale one, and a move that
+  failed to persist still answered `200`.
+- **Fix.** `POST /api/cards/<id>/move` (src/agent1/routes_cards.py) now reads
+  the card back after writing it and answers `409` when the move did not take,
+  and returns `verified` plus a `coach` verdict. The verdict comes from the new
+  pure module `src/agent1/move_check.py`: it maps the destination column title
+  to the status that column implies ("Finished" -> `done`, "On-going" ->
+  `in-progress`, unknown column -> no claim) and applies it to the card.
+- **Advisory, never a veto.** Two cases are reported as warnings and *still*
+  applied, because the board belongs to the user: finished work dragged back to
+  an earlier column keeps `done` instead of being silently reopened, and a card
+  closed with no description is flagged as unverifiable.
+- **UI.** static/main.js renders the verdict in a corner notice that fades on
+  its own (static/style.css `.board-notice`), so the check is visible without
+  an `alert()` and without undoing the user's drag.
+- **Tests.** `tests/test_card_move_verification.py` covers the column table, the
+  planning rules, move persistence, the `409` path and the notice payload;
+  `tests/test_card_status.py::test_status_in_sync_payload_on_move` used to pin
+  the defect (it asserted the stale status survived a move to "Done") and now
+  asserts the verified status.
+
+## 2026-11-28 — Fix: Expand all / Collapse all die in the IE-mode webviews
+
+- **Problem.** The two buttons on `/tree-view` did nothing, and the tree started
+  fully collapsed, although both work in a modern browser. The failure is
+  environmental, which is why it was invisible during ordinary testing:
+  `static/treeview.js` is ES5-only *because* the webviews rendering this page
+  run in IE mode, and IE mode has no `NodeList.prototype.forEach`. Every
+  handler called `document.querySelectorAll(sel).forEach(...)`, so it threw
+  `document.querySelectorAll(...).forEach is not a function` before touching the
+  DOM — the buttons were dead on exactly the browsers they were written for.
+- **Fix.** A local `eachNode(selector, fn)` walks the node list with a plain
+  index loop, so `expandAll`, `collapseAll` and the initial auto-expand work
+  without `NodeList.forEach`. `toggleChildren` also null-checks the icon.
+- **Same defect class removed.** `classList.toggle(name, force)` ignores its
+  second argument in IE mode, so it *flips* instead of forcing — a re-render
+  then left a filter button in the wrong state. A `setClass(el, name, on)`
+  helper uses explicit `add`/`remove`; `#filter-integrated` and
+  `#show-descriptions` go through it.
+- **Tests.** `tests/test_tree_view_ie_mode.py` drives the real page in a real
+  browser with `delete NodeList.prototype.forEach` installed before any page
+  script runs, then asserts the buttons actually change the DOM and the load
+  state, with no `pageerror` raised. A plain Chromium run cannot catch this
+  class of bug; the test was confirmed to fail on the old code (both cases) and
+  to pass on the fix. It skips when Playwright or a browser binary is missing.
+
+## 2026-11-14 (later) — Fix: the description is no longer capped at all
+
+- **Problem.** Raising the ceiling to 100 000 did not remove the limitation. The
+  editors still carried `maxlength="{{ card_text_max_len }}"`, and a browser
+  *refuses or cuts* input past that attribute — so a big description still could
+  not be written or pasted, and the 100 000 ceiling was the real limit.
+- **Fix.** Both editors (`index.html`, `tree_view.html`) declare no `maxlength`
+  on `#card-text` at all, and the paste handlers that trimmed the clipboard are
+  gone from `main.js` and `treeview.js`. Whatever is typed or pasted stays in the
+  field.
+- **The server ceiling is now out of the way.** `MAX_CARD_TEXT_LEN` is
+  `2_000_000` (about 400 000 words). The request body budget is sized against
+  the *worst* JSON escape, not the character count: a character outside the BMP
+  (emoji, rare CJK) is 4 UTF-8 bytes and becomes a 12-character
+  `"\udXXX\udXXX"` surrogate pair, so a full-size description can need 24 MB on
+  the wire. `MAX_CONTENT_LENGTH` is `32 MiB` for that reason — an earlier 8 MiB
+  budget would have answered a legal all-emoji paste with a bare 413 while the
+  counter said it fit. A card at the ceiling is accepted; one character over
+  answers 400 with a clear error instead of dropping text. The bound stays on
+  purpose — it still guards the board JSON, the store and the sync queue.
+- **Nothing is silent any more.** A live character counter under the field
+  (`#card-text-count`) reports how much is written and turns red only past the
+  server ceiling, replacing the "your paste did not fit" alert.
+- **The board stays fast.** A multi-megabyte description would become a
+  multi-megabyte DOM text node, so `main.js` renders only a
+  `PREVIEW_MAX_CHARS` prefix on the card and swaps in the whole text when the
+  preview is clicked.
+- **The Agent1 sync queue carries it too.** The outbound queue is JSONL, so a
+  big description becomes *one* very long line — a line-size cap or a
+  bounded-buffer reader would let a card save on the board yet never reach
+  Agent1. `enqueue()`/`read_queue()` use a plain file write and `read_text()`,
+  so there is no such ceiling; a new test proves a multi-megabyte description
+  comes back byte-identical and stays on a single line (the newlines inside it
+  are JSON-escaped, so the reader cannot split it into two messages).
+- **Tests.** `tests/test_card_text_limit.py` now pins all of it: no `maxlength`
+  in either template or rendered page, no paste handler, a 1.6 MB description
+  round-tripping create/update/re-read, the page-load payload
+  (`GET /api/frames/board`) carrying the whole text, disk persistence and the
+  Agent1 issue round-trip, the full card → issue → queue → issue → card path,
+  400 above the cap, and the bounded preview.
+
+## 2026-11-14 — Feature: card descriptions hold 100 000 characters, not 2 000
+
+- **Problem.** A card description was capped at 2 000 characters in three
+  places that had to agree: `security.MAX_CARD_TEXT_LEN` (server validation) and
+  the hardcoded `maxlength="2000"` in both editors (`index.html`,
+  `tree_view.html`). Pasting a stack trace or a pasted issue body was cut off
+  with no message. Larger text could not be written or pasted at all.
+- **Fix.** `MAX_CARD_TEXT_LEN` is now `100_000`, and the templates read it
+  through Flask (`card_text_max_len`), so the browser and the server can never
+  disagree. The bound is *raised, not removed*: it is still the last line of
+  defence for the board JSON, the store and the Agent1 sync queue, and an
+  unbounded field would be a paste-bomb. `tests/test_card_text_limit.py` pins
+  the value, rejects a hardcoded `maxlength` in any editor, and proves the API
+  round-trips a 100 000-character description.
+- **Paste overflow is now visible.** The browser silently truncates a paste
+  that exceeds `maxlength`, so `main.js` and `treeview.js` trim only the pasted
+  text and say how many characters did not fit. Text already in the field is
+  never touched.
+- **The board stays readable.** A 100 000-character description would stretch
+  its column, so `.card-text` is clamped to six lines (and breaks unbroken
+  tokens); clicking it expands the text in place.
+- **Data-loss fix on the Agent1 path.** `kanban_sync.card_to_issue_data()`
+  assigned `evidence` only when the description contained a `\n\n---\n`
+  delimiter, so a card synced to Agent1 without one arrived with an **empty**
+  issue body. The whole description is now the evidence in that case.
+
 ## 2026-11-13 — Fix (part 2): Work button still refused because gate 1 lives in this repo's `.env`
 
 - **Symptom.** After the resolver fix below, the Work button dialog was

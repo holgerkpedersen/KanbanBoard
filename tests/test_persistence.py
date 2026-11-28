@@ -58,6 +58,48 @@ def test_store_survives_restart_after_delete(tmp_path):
     assert s2.get_all_frames() == []
 
 
+def test_delete_frame_cascades_to_its_cards(tmp_path):
+    """Deleting a frame must delete the cards that live in it.
+
+    Cards from other frames and frame-less cards must survive. The empty
+    ``card_ids`` below is deliberate: membership is derived from
+    ``Card.frame_id`` via ``add_card``, exactly like the HTTP route does.
+    """
+    path = tmp_path / "board.json"
+
+    s1 = BoardStore(path=str(path))
+    s1.add_frame(Frame(id="keep", title="Keep", card_ids=[]))
+    s1.add_frame(Frame(id="drop", title="Drop", card_ids=[]))
+    s1.add_card(
+        Card(id="k1", title="keep me", text="", frame_id="keep", tags=[]), "keep"
+    )
+    s1.add_card(
+        Card(id="d1", title="goes 1", text="", frame_id="drop", tags=[]), "drop"
+    )
+    s1.add_card(
+        Card(id="d2", title="goes 2", text="x" * 100, frame_id="drop", tags=[]), "drop"
+    )
+    s1.add_card(Card(id="loose", title="no frame", text="", frame_id="", tags=[]), "")
+
+    assert [c.id for c in s1.get_cards_in_frame("drop")] == ["d1", "d2"]
+
+    s1.delete_frame("drop")
+
+    assert s1.get_frame("drop") is None
+    assert s1.get_card("d1") is None
+    assert s1.get_card("d2") is None
+    # Untouched survivors.
+    assert [c.id for c in s1.get_cards_in_frame("keep")] == ["k1"]
+    assert s1.get_card("loose") is not None
+    assert [c.id for c in s1.get_all_cards()] == ["k1", "loose"]
+
+    # The cascade must be persisted, not just in memory.
+    s2 = BoardStore(path=str(path))
+    assert s2.get_frame("drop") is None
+    assert s2.get_card("d1") is None
+    assert sorted(c.id for c in s2.get_all_cards()) == ["k1", "loose"]
+
+
 def test_store_handles_missing_file_gracefully(tmp_path):
     path = tmp_path / "does-not-exist-yet.json"
     s = BoardStore(path=str(path))

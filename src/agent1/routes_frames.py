@@ -12,6 +12,7 @@ import uuid
 
 from .store import BoardStore
 from .models import Frame, Card
+from .routes_cards import _get_kanban_sync, _should_sync
 from .security import (
     validate_frame_title,
     apply_security_headers,
@@ -67,6 +68,10 @@ def create_frame_blueprint(store: BoardStore) -> Blueprint:
                 {
                     "id": f.id,
                     "title": f.title,
+                    # The UI needs the flag to disable the delete control and
+                    # to offer the reserved frame as the rescue destination.
+                    # Without it every frame looks deletable.
+                    "is_reserved": f.is_reserved,
                     "cards": [c.to_dict() for c in store.get_cards_in_frame(f.id)],
                 }
             )
@@ -91,14 +96,68 @@ def create_frame_blueprint(store: BoardStore) -> Blueprint:
                 frame.title = validate_frame_title(str(data["title"]))
             except ValueError as exc:
                 return jsonify({"error": str(exc)}), 400
+        if "is_reserved" in data:
+            if not isinstance(data["is_reserved"], bool):
+                return jsonify({"error": "is_reserved must be a boolean"}), 400
+            if not data["is_reserved"] and frame.is_reserved:
+                # Refuse to *unreserve the last* reserved frame: the board must
+                # always keep one undeletable parking column. Reserving another
+                # frame releases this one automatically (see BoardStore).
+                return jsonify(
+                    {"error": "board must keep a reserved frame"}
+                ), 409
+            frame.is_reserved = data["is_reserved"]
         store.update_frame(frame)
         return apply_security_headers(jsonify(frame.to_dict()))
 
     @bp.route("/<frame_id>", methods=["DELETE"])
     def delete_frame(frame_id: str) -> Response:
-        if current_store().get_frame(frame_id) is None:
+        """Delete a frame.
+
+        Query parameter ``move_to=<frame_id>`` keeps the frame's cards: they
+        are moved into that frame instead of being deleted. The reserved frame
+        can never be deleted, and the UI defaults ``move_to`` to it, so
+        deleting the wrong column no longer destroys cards.
+        """
+        store = current_store()
+        frame = store.get_frame(frame_id)
+        if frame is None:
             return jsonify({"error": "not found"}), 404
-        current_store().delete_frame(frame_id)
+        if frame.is_reserved:
+            return jsonify(
+                {"error": "this frame is reserved and cannot be deleted"}
+            ), 409
+        move_to = request.args.get("move_to") or None
+        if move_to is not None:
+            dest = store.get_frame(move_to)
+            if dest is None or dest.id == frame_id:
+                return jsonify({"error": "invalid move_to frame"}), 400
+        moved_ids = [cid for cid in frame.card_ids] if move_to is not None else []
+        if not store.delete_frame(frame_id, dest_frame_id=move_to):
+            return jsonify({"error": "delete failed"}), 409
+
+        # Mirror the rescue into Agent1 so linked issues are reassigned to the
+        # destination column instead of silently lingering in a column that no
+        # longer exists. Only the cards that actually moved are sent, matching
+        # the single-card move route.
+        if moved_ids and _should_sync():
+            kb = _get_kanban_sync()
+            dest_frame = store.get_frame(move_to) if move_to else None
+            if kb and dest_frame is not None:
+                for cid in moved_ids:
+                    card = store.get_card(cid)
+                    if card is None:
+                        continue
+                    kb.enqueue({
+                        "op": "card_move",
+                        "source_id": card.id,
+                        "payload": {
+                            "frame_id": dest_frame.id,
+                            "frame_title": dest_frame.title,
+                            "status": card.status,
+                        },
+                    })
+
         resp = make_response("", 204)
         return apply_security_headers(resp)
 

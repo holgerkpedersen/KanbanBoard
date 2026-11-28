@@ -152,7 +152,13 @@ def test_status_round_trips_through_disk():
 
 
 def test_status_in_sync_payload_on_move():
-    """A card move enqueues a payload that includes ``status``."""
+    """A card move pays attention to the destination column.
+
+    This test used to assert that the move left ``status`` untouched, which
+    is precisely the defect the move verification fixes: a card dragged into
+    a column named "Done" stayed ``planned``. The destination column now
+    wins, and the status that travels to Agent1 is the verified one.
+    """
     app = create_app()
     app.config["TESTING"] = True
     app.config["TEST_CSRF_TOKEN"] = TEST_CSRF_TOKEN
@@ -173,7 +179,8 @@ def test_status_in_sync_payload_on_move():
     )
     assert r.status_code == 200
     resp_data = r.get_json()
-    assert resp_data["status"] == "planned"
+    assert resp_data["status"] == "done"
+    assert resp_data["coach"]["column_status"] == "done"
 
 
 # ---- helpers ------------------------------------------------------------

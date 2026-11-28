@@ -130,7 +130,7 @@
     if (isChild) {
       html += '<li><div class="card-child">';
     } else {
-      html += '<li><div class="card-parent" onclick="TreeApp.toggleChildren(this)">';
+      html += '<li><div class="card-parent" data-toggle="1">';
     }
 
     var statusBadge =
@@ -245,6 +245,26 @@
   }
 
   // ---- Expand / collapse --------------------------------------------------
+  // IE-mode webviews have no ``NodeList.prototype.forEach``, so every node list
+  // is walked with a plain index loop. Calling ``.forEach`` on a
+  // ``querySelectorAll`` result throws
+  // "document.querySelectorAll(...).forEach is not a function" there, which
+  // silently killed Expand all / Collapse all and the initial expand.
+  function eachNode(selector, fn) {
+    var nodes = document.querySelectorAll(selector);
+    for (var i = 0; i < nodes.length; i++) fn(nodes[i]);
+  }
+
+  // Set or clear a class by name. IE-mode webviews ignore the second
+  // (``force``) argument of ``classList.toggle``, so it would flip the state
+  // instead of forcing it — a re-render would then leave the button in the
+  // wrong state.
+  function setClass(el, name, on) {
+    if (!el) return;
+    if (on) el.classList.add(name);
+    else el.classList.remove(name);
+  }
+
   function toggleChildren(el) {
     var icon = el.querySelector(".toggle-icon");
     var ul = el.nextElementSibling;
@@ -252,23 +272,29 @@
 
     var isHidden = ul.style.display === "none";
     ul.style.display = isHidden ? "" : "none";
-    icon.classList.toggle("expanded", isHidden);
+    // Explicit add/remove instead of classList.toggle(name, force): the
+    // two-argument form is not supported by IE-mode webviews, where it would
+    // toggle the icon in the wrong direction.
+    if (icon) {
+      if (isHidden) icon.classList.add("expanded");
+      else icon.classList.remove("expanded");
+    }
   }
 
   function expandAll() {
-    document.querySelectorAll(".tree > ul, .tree ul ul").forEach(function (ul) {
+    eachNode(".tree > ul, .tree ul ul", function (ul) {
       ul.style.display = "";
     });
-    document.querySelectorAll(".toggle-icon").forEach(function (icon) {
+    eachNode(".toggle-icon", function (icon) {
       icon.classList.add("expanded");
     });
   }
 
   function collapseAll() {
-    document.querySelectorAll(".tree > ul, .tree ul ul").forEach(function (ul) {
+    eachNode(".tree > ul, .tree ul ul", function (ul) {
       ul.style.display = "none";
     });
-    document.querySelectorAll(".toggle-icon").forEach(function (icon) {
+    eachNode(".toggle-icon", function (icon) {
       icon.classList.remove("expanded");
     });
   }
@@ -327,6 +353,7 @@
 
     $("#card-title").value = card ? card.title : "";
     $("#card-text").value = card ? card.text || "" : "";
+    updateDescriptionCount();
     $("#card-tags").value = card ? (card.tags || []).join(", ") : "";
     $("#card-system").value = card ? card.system || "" : "";
 
@@ -428,6 +455,30 @@
     });
   }
 
+  // The description field has no `maxlength` and no paste handler: whatever the
+  // user types or pastes stays in the field, so a big description can be
+  // written. The server validates the size and answers with a clear error, so
+  // nothing is cut without a word. This counter is information only.
+  function updateDescriptionCount() {
+    var field = $("#card-text");
+    var counter = $("#card-text-count");
+    if (!field || !counter) return;
+
+    var max = parseInt(field.getAttribute("data-max-len") || "", 10);
+    var used = field.value.length;
+    var label = used.toLocaleString() + " characters";
+    counter.textContent = max > 0 ? label + " of " + max.toLocaleString() : label;
+    counter.className =
+      "card-text-count" + (max > 0 && used > max ? " card-text-count-over" : "");
+  }
+
+  (function wireDescriptionCounter() {
+    var field = $("#card-text");
+    if (!field) return;
+    field.addEventListener("input", updateDescriptionCount);
+    updateDescriptionCount();
+  })();
+
   if (cardForm) {
     cardForm.addEventListener("submit", function (e) {
       e.preventDefault();
@@ -493,6 +544,22 @@
 
   if (treeRoot) {
     treeRoot.addEventListener("click", function (e) {
+      // Row toggle. This used to be an inline onclick on the card markup; the
+      // page's CSP (script-src 'self' 'nonce-…') blocks inline handlers, so
+      // delegation is the only wiring that actually runs. A click on a card
+      // tool (copy / work / edit / delete) must not collapse the row, and
+      // neither must a click inside a nested child card — the child blocks sit
+      // inside the parent's markup, so without this guard clicking a child
+      // would fold away the whole subtree.
+      var tool = e.target.closest ? e.target.closest("[data-card-id], .card-copy") : null;
+      if (!tool && !(e.target.closest && e.target.closest(".card-child"))) {
+        var row = e.target.closest ? e.target.closest(".card-parent") : null;
+        if (row && row.getAttribute("data-toggle") === "1") {
+          toggleChildren(row);
+          return;
+        }
+      }
+
       // Copy button: copy the card ID, confirm briefly.
       var copyBtn = e.target.closest ? e.target.closest(".card-copy") : null;
       if (copyBtn) {
@@ -584,7 +651,7 @@
     if (!integratedFilterBtn) return;
     var on = Boolean(state.filters.integrated);
     integratedFilterBtn.setAttribute("aria-pressed", String(on));
-    integratedFilterBtn.classList.toggle("active", on);
+    setClass(integratedFilterBtn, "active", on);
   }
 
   var showDescriptionsBtn = $("#show-descriptions");
@@ -600,7 +667,7 @@
     if (!showDescriptionsBtn) return;
     var on = Boolean(state.showDescriptions);
     showDescriptionsBtn.setAttribute("aria-pressed", String(on));
-    showDescriptionsBtn.classList.toggle("active", on);
+    setClass(showDescriptionsBtn, "active", on);
   }
 
   var clearFiltersBtn = $("#clear-filters");
@@ -672,11 +739,29 @@
     });
   }
 
+  // ---- Expand / collapse all ----------------------------------------------
+  // Wired here, not with inline onclick in the markup: the CSP allows only
+  // same-origin and nonce'd scripts, so an inline handler is dead code and the
+  // buttons silently do nothing (the reported bug).
+  var expandBtn = $("#expand-all");
+  if (expandBtn) {
+    expandBtn.addEventListener("click", function () {
+      expandAll();
+    });
+  }
+  var collapseBtn = $("#collapse-all");
+  if (collapseBtn) {
+    collapseBtn.addEventListener("click", function () {
+      collapseAll();
+    });
+  }
+
   // ---- Boot ---------------------------------------------------------------
   reload();
 
-  // Expose what the inline markup calls (onclick="TreeApp.toggleChildren")
-  // and the tests.
+  // Expose what the markup and the tests use. Nothing in the page calls these
+  // through an inline handler: the CSP forbids them, so the wiring above uses
+  // addEventListener / event delegation instead.
   window.TreeApp = {
     state: state,
     cardVisible: cardVisible,

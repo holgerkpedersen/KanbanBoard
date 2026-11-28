@@ -37,7 +37,17 @@ CSP_POLICY = (
 
 MAX_FRAME_TITLE_LEN = 100
 MAX_CARD_TITLE_LEN = 200
-MAX_CARD_TEXT_LEN = 2000
+#: Ceiling for a card description. Two earlier limits are gone: 2000 characters
+#: (a pasted stack trace was cut) and then 100 000 characters, which the editors
+#: still declared as ``maxlength`` — a browser *refuses or cuts* input past that
+#: attribute, so a bigger description could not be written or pasted at all.
+#: The editors now declare no ``maxlength`` and no paste handler trims the text;
+#: this constant is the only bound, and it is deliberately far above anything a
+#: description needs (2 000 000 characters is roughly 400 000 words). The bound
+#: itself stays — it is the last line of defence for the store, the sync queue
+#: and the JSON board file — but it answers 400 with a clear error instead of
+#: silently dropping input.
+MAX_CARD_TEXT_LEN = 2_000_000
 MAX_CARD_SYSTEM_LEN = 60
 
 

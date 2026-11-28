@@ -100,6 +100,38 @@ def test_issue_create_routes_to_frame_matching_status(store, status, expected):
     assert _frame_title(store, _only_card(store)) == expected
 
 
+def test_issue_create_does_not_duplicate_status_as_a_tag(store):
+    """``issue_create`` stores the status on the card, never as a ``[status:]`` tag.
+
+    The status tag is the *update/resolve* convention: ``_apply_issue_update``
+    and ``_apply_issue_resolve`` strip it and re-add exactly one. When a card
+    is created the status is already ``Card.status``, so keeping a
+    ``[status:...]`` tag too renders the status twice on the board.
+
+    The filter meant to drop that tag compared against the literal
+    ``"[status:]"``, which no tag ever equals, so the tag survived creation.
+    """
+    ok = ks._apply_issue_create(
+        {
+            "op": "issue_create",
+            "source_id": "iss-stale-status",
+            "payload": {
+                "title": "issue with a stale status tag",
+                "status": "planned",
+                "category": "bug",
+                "severity": "high",
+            },
+        },
+        store,
+    )
+    assert ok is True
+    card = _only_card(store)
+    # The status itself is correct and lives on the card...
+    assert card.status == "planned"
+    # ...and is not mirrored into a tag as well.
+    assert [t for t in card.tags if t.startswith("[status:")] == [], card.tags
+
+
 def test_issue_create_defaults_to_ideas_for_unknown_status(store):
     ks._apply_issue_create(
         {"op": "issue_create", "source_id": "iss-x", "payload": {"title": "t", "status": "bogus"}},
@@ -205,6 +237,67 @@ def test_issue_resolve_honours_wontfix_disposition(store):
     card = _only_card(store)
     assert _frame_title(store, card) == "Finished"
     assert "[status:wontfix]" in card.tags
+
+
+def test_issue_resolve_sets_done_status_not_just_a_tag(store):
+    """Resolve must set ``status`` as well as the ``[status:...]`` tag.
+
+    ``move_card`` only rewrites ``frame_id``; it never touches ``status``. A
+    resolved card therefore sat in the Finished column still claiming to be
+    ``open`` unless the resolve path set the field explicitly. Agent1's
+    ``resolved``/``wontfix`` vocabulary is not a board status, so both
+    dispositions must land on ``done``.
+    """
+    ks._apply_issue_create(
+        {"op": "issue_create", "source_id": "iss-s", "payload": {"title": "close me", "status": "open"}},
+        store,
+    )
+    assert _only_card(store).status == "open"
+    ks._apply_issue_resolve(
+        {"op": "issue_resolve", "source_id": "iss-s", "payload": {"disposition": "resolved"}},
+        store,
+    )
+    card = store.get_card(_only_card(store).id)
+    assert _frame_title(store, card) == "Finished"
+    assert card.status == "done", card.status
+
+
+def test_issue_resolve_wontfix_also_sets_done_status(store):
+    ks._apply_issue_create(
+        {"op": "issue_create", "source_id": "iss-s2", "payload": {"title": "wontfix", "status": "planned"}},
+        store,
+    )
+    ks._apply_issue_resolve(
+        {"op": "issue_resolve", "source_id": "iss-s2", "payload": {"disposition": "wontfix"}},
+        store,
+    )
+    card = _only_card(store)
+    assert card.status == "done", card.status
+
+
+def test_issue_update_follows_the_issue_status(store):
+    """An update that changes status must update ``Card.status``, not only tags.
+
+    The update path wrote a ``[status:...]`` tag and left the field alone, so
+    a card could show ``open`` in the UI while carrying
+    ``[status:in-progress]``.
+    """
+    ks._apply_issue_create(
+        {"op": "issue_create", "source_id": "iss-u", "payload": {"title": "work", "status": "open"}},
+        store,
+    )
+    assert _only_card(store).status == "open"
+    ks._apply_issue_update(
+        {
+            "op": "issue_update",
+            "source_id": "iss-u",
+            "payload": {"title": "work", "status": "in-progress", "tags": ["[status:in-progress]"]},
+        },
+        store,
+    )
+    card = _only_card(store)
+    assert card.status == "in-progress", card.status
+    assert "[status:in-progress]" in card.tags
 
 
 def test_issue_resolve_unmapped_source_is_quiet_noop(store):
@@ -854,7 +947,7 @@ def test_child_card_create_nests_under_parent(store):
     assert child.parent_id == "parent-card"
     assert child.frame_id == parent.frame_id, "child must land in the parent's own frame"
     assert child.title == "Work on card"
-    assert child.system == "harnessfix"
+    assert child.system == "Agent1"
 
 
 def test_child_card_create_without_parent_id_is_noop(store):

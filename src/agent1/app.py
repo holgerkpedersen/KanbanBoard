@@ -35,6 +35,7 @@ from .routes_cards import create_card_blueprint
 from .routes_boards import create_boards_blueprint
 from .security import (
     CSRF_COOKIE_NAME,
+    MAX_CARD_TEXT_LEN,
     apply_security_headers,
     generate_csrf_token,
     is_secure_request,
@@ -55,7 +56,14 @@ DEFAULT_REGISTRY_PATH = os.environ.get(
 DEFAULT_UPLOADS_DIR = os.environ.get(
     "KANBAN_UPLOADS_DIR", os.path.join(DEFAULT_WORKING_DIR, "uploads")
 )
-MAX_CONTENT_LENGTH = 5 * 1024 * 1024  # cap for any future upload path
+# Request body budget. It must carry a maximum-size card description: the text
+# arrives JSON-escaped inside the body, so the budget is sized against the worst
+# escape, not the character count. One character outside the BMP (emoji, rare
+# CJK) is 4 UTF-8 bytes and becomes a 12-character "\udXXX\udXXX" surrogate
+# pair, i.e. MAX_CARD_TEXT_LEN * 12 = 24 MB for a full-size description. The
+# budget is set above that so a legal description is answered by
+# validate_card_text (400 with a message), never by this limit (413 with none).
+MAX_CONTENT_LENGTH = 32 * 1024 * 1024
 
 logger = logging.getLogger(__name__)
 
@@ -265,14 +273,22 @@ def create_app(
         # Per-request nonce so the inline anti-flash theme script is allowed
         # by the strict CSP (script-src 'self' 'nonce-...').
         nonce = secrets.token_hex(16)
-        resp = make_response(render_template("index.html", theme_nonce=nonce))
+        resp = make_response(
+            render_template(
+                "index.html", theme_nonce=nonce, card_text_max_len=MAX_CARD_TEXT_LEN
+            )
+        )
         return apply_security_headers(resp, nonce)
 
     @app.get("/tree-view")
     def tree_view() -> Response:
         """Tree view of cards: parent → child hierarchy grouped by frame."""
         nonce = secrets.token_hex(16)
-        resp = make_response(render_template("tree_view.html", theme_nonce=nonce))
+        resp = make_response(
+            render_template(
+                "tree_view.html", theme_nonce=nonce, card_text_max_len=MAX_CARD_TEXT_LEN
+            )
+        )
         return apply_security_headers(resp, nonce)
 
     @app.after_request

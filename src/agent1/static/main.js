@@ -28,6 +28,31 @@ function currentCsrfToken() {
   return readCsrfFromCookie() || CSRF["X-CSRF-Token"];
 }
 
+// ---- Transient notices ----------------------------------------------------
+// A move answers with a "coach" verdict (src/agent1/move_check.py). It is
+// advisory, so it must not interrupt the user with an alert() or undo the
+// drag they just made: the verdict is shown in a corner notice that fades on
+// its own. One element is reused, so a fast second move replaces the first
+// message instead of stacking.
+let noticeTimer = null;
+
+function showNotice(text, kind) {
+  if (!text) return;
+  let node = document.getElementById("board-notice");
+  if (!node) {
+    node = el("div", "board-notice");
+    node.id = "board-notice";
+    node.setAttribute("role", "status");
+    node.setAttribute("aria-live", "polite");
+    document.body.appendChild(node);
+  }
+  node.textContent = text;
+  node.className = "board-notice" + (kind === "warn" ? " warn" : "");
+  node.classList.add("visible");
+  if (noticeTimer) clearTimeout(noticeTimer);
+  noticeTimer = setTimeout(() => node.classList.remove("visible"), 6000);
+}
+
 // Keep the cached CSRF value in sync with whatever the server reports.  Every
 // response carries the (possibly rotated) token in the ``X-CSRF-Token``
 // header, so update the cache after each request.
@@ -63,7 +88,15 @@ const Api = {
   getBoard: () => api("GET", "/api/frames/board"),
   createFrame: (title) => api("POST", "/api/frames", { title }),
   renameFrame: (id, title) => api("PUT", `/api/frames/${id}`, { title }),
-  deleteFrame: (id) => api("DELETE", `/api/frames/${id}`),
+  reserveFrame: (id, isReserved) =>
+    api("PUT", `/api/frames/${id}`, { is_reserved: isReserved }),
+  deleteFrame: (id, moveTo) =>
+    api(
+      "DELETE",
+      moveTo
+        ? `/api/frames/${id}?move_to=${encodeURIComponent(moveTo)}`
+        : `/api/frames/${id}`
+    ),
   reorderFrames: (order) => api("POST", "/api/frames/reorder", { order }),
   createCard: (frameId, card) =>
     api("POST", "/api/cards", { frame_id: frameId, ...card }),
@@ -325,16 +358,72 @@ function renderFrame(frame) {
   $(".frame-add", node).addEventListener("click", () =>
     openCardModal(frame.id, null)
   );
-  $(".frame-del", node).addEventListener("click", async () => {
-    if (!confirm(`Delete frame "${frame.title}" and its cards?`)) return;
+  // A reserved frame is the board's permanent parking column: it always keeps
+  // its cards, so both destructive controls are disabled for it.
+  const delBtn = $(".frame-del", node);
+  if (frame.is_reserved) {
+    delBtn.disabled = true;
+    delBtn.title = "Reserved frame — cards are moved here and it cannot be " +
+      "deleted";
+    titleInput.disabled = true;
+    titleInput.title = delBtn.title;
+    node.classList.add("frame-reserved");
+  }
+  delBtn.addEventListener("click", async () => {
+    if (frame.is_reserved) return;
+    const others = state.frames.filter((f) => f.id !== frame.id);
+    const reserved = others.find((f) => f.is_reserved);
+    const count = frame.cards.length;
+
+    // Offer to rescue the cards instead of deleting them. This is the whole
+    // point of the reserved frame, so it is asked *before* the destructive
+    // question and only when there is somewhere to move them to.
+    let moveTo = null;
+    if (count && reserved) {
+      if (confirm(
+        `Frame "${frame.title}" holds ${count} card(s).\n\n` +
+        `Move them to the reserved frame "${reserved.title}" instead of ` +
+        `deleting them?`
+      )) {
+        moveTo = reserved.id;
+      }
+    }
+    const target = moveTo
+      ? state.frames.find((f) => f.id === moveTo)
+      : null;
+    const question = target
+      ? `Delete empty frame "${frame.title}"?`
+      : `Delete frame "${frame.title}" and its ${count} card(s)?`;
+    if (!confirm(question)) return;
     try {
-      await Api.deleteFrame(frame.id);
+      await Api.deleteFrame(frame.id, moveTo);
       state.frames = state.frames.filter((f) => f.id !== frame.id);
-      render();
+      await reload();
     } catch (e) {
       alert(e.message);
     }
   });
+
+  // Reserve toggle: at most one frame per board is reserved. The server
+  // releases the previously reserved frame when another one is reserved, so a
+  // reload keeps the UI in step.
+  const reserveBtn = $(".frame-reserve", node);
+  if (reserveBtn) {
+    reserveBtn.classList.toggle("active", !!frame.is_reserved);
+    reserveBtn.title = frame.is_reserved
+      ? "This is the reserved frame — it cannot be deleted"
+      : "Make this the reserved frame: deleted frames will move their cards " +
+        "here";
+    reserveBtn.addEventListener("click", async () => {
+      if (frame.is_reserved) return; // cannot unreserve the last one
+      try {
+        await Api.reserveFrame(frame.id, true);
+        await reload();
+      } catch (e) {
+        alert(e.message);
+      }
+    });
+  }
 
   const cardsBox = $(".cards", node);
   const visible = frame.cards.filter(cardVisible);
@@ -355,8 +444,19 @@ function renderCard(card) {
   $(".card-title", node).textContent = card.title;
   const text = $(".card-text", node);
   if (card.text) {
-    text.textContent = card.text;
+    const full = String(card.text);
+    const short = previewText(full);
+    text.textContent = short;
     text.classList.toggle("card-text-hidden", !state.showDescriptions);
+    // A long description is clamped to a few lines so it cannot stretch the
+    // column (see `.card-text` in style.css), and only a bounded prefix is put
+    // in the DOM. Clicking the preview expands it in place and swaps in the
+    // whole description; the click must not open the editor, so it is stopped.
+    text.addEventListener("click", (e) => {
+      e.stopPropagation();
+      const expanded = text.classList.toggle("card-text-expanded");
+      if (short !== full) text.textContent = expanded ? full : short;
+    });
   } else {
     text.remove();
   }
@@ -499,10 +599,55 @@ if (typeof ResizeObserver === "function") {
   if (textField) widthObserver.observe(textField);
 }
 
+// ---- Card description length ---------------------------------------------
+// The description field has no `maxlength` and no paste handler: whatever the
+// user types or pastes stays in the field. The server validates the size and
+// answers with a clear error, so nothing is cut without a word. The counter
+// below is information only.
+function updateDescriptionCount(field, counter) {
+  const max = parseInt(field.dataset.maxLen || "", 10);
+  const used = field.value.length;
+  const label = `${used.toLocaleString()} characters`;
+  counter.textContent = Number.isFinite(max) && max > 0
+    ? `${label} of ${max.toLocaleString()}`
+    : label;
+  counter.classList.toggle("card-text-count-over", Number.isFinite(max) && max > 0 && used > max);
+}
+
+function refreshDescriptionCount() {
+  const field = $("#card-text");
+  const counter = $("#card-text-count");
+  if (field && counter) updateDescriptionCount(field, counter);
+}
+
+// Wired once: the modal markup is static, so re-binding on every open would
+// stack duplicate `input` handlers on the same field.
+function wireDescriptionCounter(field) {
+  if (!field || field.dataset.counterWired === "1") {
+    refreshDescriptionCount();
+    return;
+  }
+  field.dataset.counterWired = "1";
+  field.addEventListener("input", refreshDescriptionCount);
+  refreshDescriptionCount();
+}
+
+wireDescriptionCounter($("#card-text"));
+
+// Bounded preview: a megabyte description must not become a megabyte text node
+// on the board. The card shows a prefix; clicking it swaps in the whole text.
+const PREVIEW_MAX_CHARS = 2000;
+
+function previewText(text) {
+  if (typeof text !== "string") return "";
+  return text.length > PREVIEW_MAX_CHARS ? text.slice(0, PREVIEW_MAX_CHARS) : text;
+}
+
 function openCardModal(frameId, card) {
   editing = { frameId, card };
   $("#card-title").value = card ? card.title : "";
   $("#card-text").value = card ? card.text || "" : "";
+  refreshDescriptionCount();
   $("#card-tags").value = card ? (card.tags || []).join(", ") : "";
   $("#card-system").value = card ? card.system || "" : "";
 
@@ -678,8 +823,14 @@ function wireCardDropTarget(box, frameId, allCards) {
     );
     const cardId = draggedCardId;
     try {
-      await Api.moveCard(cardId, frameId, index);
+      const result = await Api.moveCard(cardId, frameId, index);
       sfx.move();
+      // The move answers with a sanity check ("does this card belong in this
+      // column?"). A warning is advisory only — the move already happened —
+      // so it is shown as a notice, never as an error.
+      if (result && result.coach) {
+        showNotice(result.coach.message, result.coach.warn ? "warn" : "info");
+      }
       await reload();
     } catch (err) {
       alert(err.message);

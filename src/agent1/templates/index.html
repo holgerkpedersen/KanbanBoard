@@ -91,7 +91,8 @@
       </label>
       <label>
         Description
-        <textarea id="card-text" name="text" maxlength="2000" rows="8"></textarea>
+        <textarea id="card-text" name="text" rows="8" data-max-len="{{ card_text_max_len }}"></textarea>
+        <span id="card-text-count" class="card-text-count"></span>
       </label>
       <label>
         Tags (comma separated)
@@ -128,6 +129,7 @@
       <header class="frame-header">
         <input class="frame-title" type="text" maxlength="100" />
         <div class="frame-tools">
+          <button class="icon-btn frame-reserve" title="Make this the reserved frame: it cannot be deleted, and deleted frames move their cards here" type="button">⚑</button>
           <button class="icon-btn frame-add" title="Add card" type="button">+</button>
           <button class="icon-btn frame-del" title="Delete frame" type="button">×</button>
         </div>

@@ -173,6 +173,7 @@ class BoardStore:
                 id=f["id"],
                 title=f["title"],
                 card_ids=list(f.get("card_ids", [])),
+                is_reserved=bool(f.get("is_reserved", False)),
             )
             self._frames[frame.id] = frame
             self._frame_order.append(frame.id)
@@ -205,6 +206,11 @@ class BoardStore:
         with self._lock:
             if frame.id not in self._frames:
                 self._frame_order.append(frame.id)
+            if frame.is_reserved:
+                # Keep the invariant "at most one reserved frame per board".
+                for other in self._frames.values():
+                    if other.id != frame.id and other.is_reserved:
+                        other.is_reserved = False
             self._frames[frame.id] = frame
             self._save()
 
@@ -227,18 +233,61 @@ class BoardStore:
     def update_frame(self, frame: Frame) -> None:
         with self._lock:
             if frame.id in self._frames:
+                if frame.is_reserved:
+                    # Only one frame per board may be reserved: reserve this
+                    # one and release any other.
+                    for other in self._frames.values():
+                        if other.id != frame.id and other.is_reserved:
+                            other.is_reserved = False
                 self._frames[frame.id] = frame
                 self._save()
 
-    def delete_frame(self, frame_id: str) -> None:
+    def get_reserved_frame(self) -> Optional[Frame]:
+        """Return the board's reserved (undeletable) frame, if any."""
         with self._lock:
-            frame = self._frames.pop(frame_id, None)
-            if frame:
-                for card_id in frame.card_ids:
+            for fid in self._frame_order:
+                frame = self._frames.get(fid)
+                if frame is not None and frame.is_reserved:
+                    return frame
+            return None
+
+    def delete_frame(
+        self, frame_id: str, dest_frame_id: Optional[str] = None
+    ) -> bool:
+        """Delete ``frame_id``, never deleting the reserved frame.
+
+        By default the frame's cards are deleted with it. Pass
+        ``dest_frame_id`` to *keep* them: they are moved into that frame
+        instead, so a user who deletes a frame by mistake can rescue its
+        cards into the reserved frame.
+
+        Returns ``False`` when the frame does not exist, when it is the
+        reserved frame, or when ``dest_frame_id`` does not name a different,
+        existing frame. Nothing is mutated in that case.
+        """
+        with self._lock:
+            frame = self._frames.get(frame_id)
+            if frame is None or frame.is_reserved:
+                return False
+            dest: Optional[Frame] = None
+            if dest_frame_id is not None:
+                dest = self._frames.get(dest_frame_id)
+                if dest is None or dest.id == frame_id:
+                    return False
+            for card_id in list(frame.card_ids):
+                card = self._cards.get(card_id)
+                if dest is not None:
+                    if card is not None:
+                        card.frame_id = dest.id
+                        if card.id not in dest.card_ids:
+                            dest.card_ids.append(card.id)
+                else:
                     self._cards.pop(card_id, None)
-                if frame_id in self._frame_order:
-                    self._frame_order.remove(frame_id)
+            self._frames.pop(frame_id, None)
+            if frame_id in self._frame_order:
+                self._frame_order.remove(frame_id)
             self._save()
+            return True
 
     # ---- cards -------------------------------------------------------------
     def add_card(self, card: Card, frame_id: str) -> None:

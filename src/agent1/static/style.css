@@ -298,6 +298,14 @@ html, body {
 }
 .icon-btn:hover { background: var(--surface-2); color: var(--text); }
 .frame-del:hover { color: var(--danger); }
+/* Reserved frame: the undeletable parking column. The delete button is
+   disabled and the column is tinted so it reads as permanent. */
+.frame-del:disabled { opacity: 0.35; cursor: not-allowed; }
+.frame-del:disabled:hover { color: var(--muted); }
+.frame-reserve.active { color: var(--accent); }
+.frame-reserve:disabled { opacity: 0.35; cursor: not-allowed; }
+.frame.frame-reserved { border-color: var(--accent); }
+.frame.frame-reserved .frame-title { color: var(--muted); cursor: default; }
 
 /* Drag-sound mute toggle (sits in the topbar, matches .icon-btn) */
 .sfx-toggle {
@@ -364,7 +372,44 @@ html, body {
   word-break: break-word;
   overflow-wrap: anywhere;
 }
-.card-text { color: var(--muted); font-size: 13px; margin: 0 0 8px; white-space: pre-wrap; }
+.card-text {
+  color: var(--muted);
+  font-size: 13px;
+  margin: 0 0 8px;
+  white-space: pre-wrap;
+  /* Descriptions can be very long (pasted logs, issue bodies), so the board
+     shows a clamped preview instead of stretching the column. The full text
+     stays on the card in the DOM — the editor always opens the whole value.
+     `overflow-wrap: anywhere` is required too: one unbroken 100k-character
+     token would otherwise widen the card past the column. */
+  overflow-wrap: anywhere;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 6;
+  line-clamp: 6;
+  overflow: hidden;
+}
+/* A clamped description can be opened in place, so a long paste is readable
+   without entering the editor. main.js toggles this class. */
+.card-text-expanded {
+  display: block;
+  -webkit-line-clamp: unset;
+  line-clamp: unset;
+  overflow: visible;
+  max-height: 60vh;
+  overflow-y: auto;
+}
+/* Live character count under the description field. The field has no
+   `maxlength`, so this is the only place the size is reported; it turns red
+   only once the server-side ceiling is passed. */
+.card-text-count {
+  display: block;
+  margin-top: 4px;
+  color: var(--muted);
+  font-size: 12px;
+  text-align: right;
+}
+.card-text-count-over { color: #d9534f; font-weight: 600; }
 .card-text-hidden { display: none; }
 .card-tags { display: flex; flex-wrap: wrap; gap: 6px; }
 .tag {
@@ -714,4 +759,34 @@ html, body {
   color: var(--muted);
   font-size: 12px;
   margin-top: 8px;
+}
+
+/* Transient, non-blocking notice for the move "coach" verdict
+   (src/agent1/move_check.py). It reports; it never blocks a drag. */
+.board-notice {
+  position: fixed;
+  right: 16px;
+  bottom: 16px;
+  max-width: 380px;
+  padding: 10px 14px;
+  border: 1px solid var(--border);
+  border-left: 4px solid var(--accent);
+  border-radius: 6px;
+  background: var(--surface-2);
+  color: var(--text);
+  font-size: 13px;
+  line-height: 1.4;
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.3);
+  opacity: 0;
+  transform: translateY(8px);
+  transition: opacity 0.2s ease, transform 0.2s ease;
+  pointer-events: none;
+  z-index: 90;
+}
+.board-notice.visible {
+  opacity: 1;
+  transform: translateY(0);
+}
+.board-notice.warn {
+  border-left-color: #d9534f;
 }

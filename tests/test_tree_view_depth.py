@@ -310,3 +310,63 @@ def test_tree_cards_expose_card_tools_css():
     assert "card-edit" in src and "card-del" in src, (
         "tree cards need edit and delete buttons"
     )
+
+
+def test_tree_view_wires_toggles_without_inline_handlers():
+    """Expand all / Collapse all / row toggle must run under the page's CSP.
+
+    The card: both buttons and the per-row toggle did nothing. Root cause —
+    they were wired with inline ``onclick``, and the response CSP is
+    ``script-src 'self' 'nonce-…'`` with no ``'unsafe-inline'`` (see
+    ``security.py``), so the browser refuses to run them. They are the only
+    inline handlers in the app, which is why nothing else was affected.
+
+    Fix: ids in the markup, ``addEventListener`` / event delegation in the
+    renderer. Both halves are pinned here — a CSP-safe attribute with no
+    listener behind it is just as dead as an inline handler.
+    """
+    html = _client().get("/tree-view").get_data(as_text=True)
+    js = RENDERER.read_text(encoding="utf-8")
+
+    # 1. No inline handler may come back on the served page. The CSP is
+    #    strict on purpose (tests/test_theme.py guards it), so the markup has
+    #    to stay free of handlers rather than the policy being relaxed.
+    offenders = [
+        m.group(0)
+        for m in re.finditer(r"<[^>]*\son[a-z]+\s*=", html)
+    ]
+    assert not offenders, (
+        f"inline event handlers never run under the page CSP: {offenders[:3]}"
+    )
+
+    # 2. The buttons exist by id and the renderer attaches a real listener.
+    for btn_id in ("expand-all", "collapse-all"):
+        assert f'id="{btn_id}"' in html, (
+            f"the toolbar must carry the #{btn_id} button"
+        )
+        assert f'$("#{btn_id}")' in js, (
+            f"#{btn_id} must be looked up in treeview.js"
+        )
+    assert js.count('addEventListener("click"') >= 2, (
+        "the expand/collapse buttons need click listeners"
+    )
+
+    # 3. The row toggle is delegated from the card markup, and a click on a
+    #    card tool must not also collapse the row.
+    assert "onclick=" not in js, (
+        "treeview.js must not emit inline handlers into the tree markup"
+    )
+    assert 'data-toggle="1"' in js, (
+        "the parent card must carry the data-toggle hook"
+    )
+    assert 'closest(".card-parent")' in js, (
+        "the row toggle must be delegated from the tree root"
+    )
+    assert ".card-copy" in js, (
+        "a tool click must be excluded from the row toggle"
+    )
+    # Nesting must survive: child cards live inside the parent's markup, so a
+    # click inside a child card may not fold away the parent's whole subtree.
+    assert 'closest(".card-child")' in js, (
+        "a click inside a nested child card must not collapse its parent"
+    )

@@ -61,10 +61,15 @@ class Frame:
     id: str
     title: str
     card_ids: List[str] = field(default_factory=list)
+    # A reserved frame is a permanent parking column: it can never be deleted,
+    # and it is the default destination when the user deletes a frame but
+    # chooses to keep its cards. At most one frame per board is reserved.
+    is_reserved: bool = False
 
     def to_dict(self) -> Dict[str, Any]:
         return {
             "id": self.id,
             "title": self.title,
             "card_ids": self.card_ids,
+            "is_reserved": self.is_reserved,
         }

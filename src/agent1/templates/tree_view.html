@@ -252,8 +252,8 @@
   </section>
 
   <div class="controls" id="controls" hidden>
-    <button type="button" onclick="TreeApp.expandAll()">Expand all</button>
-    <button type="button" onclick="TreeApp.collapseAll()">Collapse all</button>
+    <button id="expand-all" type="button">Expand all</button>
+    <button id="collapse-all" type="button">Collapse all</button>
     <button id="add-card" class="btn btn-primary" type="button">+ Add Card</button>
   </div>
 
@@ -285,7 +285,8 @@
       </label>
       <label>
         Description
-        <textarea id="card-text" name="text" maxlength="2000" rows="8"></textarea>
+        <textarea id="card-text" name="text" rows="8" data-max-len="{{ card_text_max_len }}"></textarea>
+        <span id="card-text-count" class="card-text-count"></span>
       </label>
       <label>
         Tags (comma separated)
