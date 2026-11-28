@@ -359,14 +359,14 @@ function renderFrame(frame) {
     openCardModal(frame.id, null)
   );
   // A reserved frame is the board's permanent parking column: it always keeps
-  // its cards, so both destructive controls are disabled for it.
+  // its cards, so the destructive control is disabled for it. Renaming stays
+  // allowed -- only deletion would break the "every card sits in a frame"
+  // rule the server enforces.
   const delBtn = $(".frame-del", node);
   if (frame.is_reserved) {
     delBtn.disabled = true;
-    delBtn.title = "Reserved frame — cards are moved here and it cannot be " +
-      "deleted";
-    titleInput.disabled = true;
-    titleInput.title = delBtn.title;
+    delBtn.title = "Default frame — cards of a deleted frame are moved here " +
+      "and it cannot be deleted";
     node.classList.add("frame-reserved");
   }
   delBtn.addEventListener("click", async () => {

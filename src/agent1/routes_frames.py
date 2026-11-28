@@ -45,8 +45,15 @@ def create_frame_blueprint(store: BoardStore) -> Blueprint:
             title = validate_frame_title(str(data.get("title", "")))
         except ValueError as exc:
             return jsonify({"error": str(exc)}), 400
-        frame = Frame(id=uuid.uuid4().hex, title=title, card_ids=[])
-        current_store().add_frame(frame)
+        store = current_store()
+        # The board's first frame becomes its default frame. A card must always
+        # be reachable from some frame, so the frame cards fall back to when
+        # another frame is deleted can never itself be deleted.
+        is_default = not store.get_all_frames()
+        frame = Frame(
+            id=uuid.uuid4().hex, title=title, card_ids=[], is_reserved=is_default
+        )
+        store.add_frame(frame)
         resp = jsonify(frame.to_dict())
         resp.status_code = 201
         return apply_security_headers(resp)
@@ -112,12 +119,13 @@ def create_frame_blueprint(store: BoardStore) -> Blueprint:
 
     @bp.route("/<frame_id>", methods=["DELETE"])
     def delete_frame(frame_id: str) -> Response:
-        """Delete a frame.
+        """Delete a frame without losing its cards.
 
-        Query parameter ``move_to=<frame_id>`` keeps the frame's cards: they
-        are moved into that frame instead of being deleted. The reserved frame
-        can never be deleted, and the UI defaults ``move_to`` to it, so
-        deleting the wrong column no longer destroys cards.
+        Query parameter ``move_to=<frame_id>`` names the frame the cards move
+        into. It defaults to the board's default (reserved) frame, so a plain
+        delete re-homes the cards instead of destroying them. The default
+        frame itself can never be deleted, which guarantees that a fallback
+        frame always exists.
         """
         store = current_store()
         frame = store.get_frame(frame_id)
@@ -128,6 +136,19 @@ def create_frame_blueprint(store: BoardStore) -> Blueprint:
                 {"error": "this frame is reserved and cannot be deleted"}
             ), 409
         move_to = request.args.get("move_to") or None
+        if move_to is None:
+            # Default to the reserved frame: the cards must stay reachable.
+            fallback = store.get_reserved_frame()
+            if fallback is None:
+                # Legacy board with no reserved frame: the store promotes the
+                # first remaining frame while deleting, so name that one here
+                # to keep the Agent1 mirror in step with the rescue.
+                remaining = [
+                    f for f in store.get_all_frames() if f.id != frame_id
+                ]
+                fallback = remaining[0] if remaining else None
+            if fallback is not None and fallback.id != frame_id:
+                move_to = fallback.id
         if move_to is not None:
             dest = store.get_frame(move_to)
             if dest is None or dest.id == frame_id:

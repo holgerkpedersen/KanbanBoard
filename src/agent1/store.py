@@ -290,6 +290,31 @@ class BoardStore:
                 current = nxt
         return repaired
 
+    def _ensure_default_frame(self, exclude: str = "") -> Optional[Frame]:
+        """Return the board's default (reserved) frame, promoting one if needed.
+
+        Every card has to stay reachable from some frame, so a board without a
+        reserved frame has nowhere to park cards when a frame is deleted.  A
+        board that already has one keeps it.  A board that has none promotes
+        its first frame -- skipping ``exclude``, which is the frame about to be
+        deleted.  An empty board gets nothing: frames are created by the user.
+
+        This mutates only in memory.  Callers that save right away (the delete
+        path) persist the promotion; loading a board never does, so opening a
+        file never rewrites it.
+        """
+        existing = self.get_reserved_frame()
+        if existing is not None:
+            return existing
+        for frame_id in self._frame_order:
+            if frame_id == exclude:
+                continue
+            frame = self._frames.get(frame_id)
+            if frame is not None:
+                frame.is_reserved = True
+                return frame
+        return None
+
     # ---- frames ------------------------------------------------------------
     def add_frame(self, frame: Frame) -> None:
         with self._lock:
@@ -343,15 +368,20 @@ class BoardStore:
     def delete_frame(
         self, frame_id: str, dest_frame_id: Optional[str] = None
     ) -> bool:
-        """Delete ``frame_id``, never deleting the reserved frame.
+        """Delete ``frame_id``, never deleting the default (reserved) frame.
 
-        By default the frame's cards are deleted with it. Pass
-        ``dest_frame_id`` to *keep* them: they are moved into that frame
-        instead, so a user who deletes a frame by mistake can rescue its
-        cards into the reserved frame.
+        Every card must stay reachable from a frame, so this method can never
+        leave a card behind in a column that no longer exists:
+
+        * pass ``dest_frame_id`` to move the cards into that frame;
+        * pass ``None`` and they fall back to the board's default (reserved)
+          frame;
+        * with no default frame at all the cards are deleted with the frame --
+          the historical cascade, kept only for a board that never got a
+          default frame.
 
         Returns ``False`` when the frame does not exist, when it is the
-        reserved frame, or when ``dest_frame_id`` does not name a different,
+        default frame, or when ``dest_frame_id`` does not name a different,
         existing frame. Nothing is mutated in that case.
         """
         with self._lock:
@@ -363,6 +393,14 @@ class BoardStore:
                 dest = self._frames.get(dest_frame_id)
                 if dest is None or dest.id == frame_id:
                     return False
+            else:
+                # No explicit destination: park the cards in the default frame
+                # so deleting a column can never destroy them.  A legacy board
+                # with no default frame promotes one here, skipping the frame
+                # being deleted; ``_save()`` below persists that.
+                fallback = self._ensure_default_frame(exclude=frame_id)
+                if fallback is not None:
+                    dest = fallback
             for card_id in list(frame.card_ids):
                 card = self._cards.get(card_id)
                 if dest is not None:

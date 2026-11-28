@@ -134,10 +134,17 @@ def test_frame_crud_and_card_crud():
     r = c.get(f"/api/cards/{cid}")
     assert r.status_code == 404
 
-    # delete frame (cascades)
+    # the board's first frame is its default frame: it cannot be deleted,
+    # because a card must always stay reachable from some frame
     r = c.delete(f"/api/frames/{fid}", headers=CSRF)
+    assert r.status_code == 409
+    assert c.get(f"/api/frames/{fid}").status_code == 200
+
+    # any other frame can be deleted
+    other = c.post("/api/frames", json={"title": "Scratch"}, headers=CSRF).get_json()
+    r = c.delete(f"/api/frames/{other['id']}", headers=CSRF)
     assert r.status_code == 204
-    r = c.get(f"/api/frames/{fid}")
+    r = c.get(f"/api/frames/{other['id']}")
     assert r.status_code == 404
 
 

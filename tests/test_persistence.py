@@ -58,12 +58,14 @@ def test_store_survives_restart_after_delete(tmp_path):
     assert s2.get_all_frames() == []
 
 
-def test_delete_frame_cascades_to_its_cards(tmp_path):
-    """Deleting a frame must delete the cards that live in it.
+def test_delete_frame_rescues_its_cards_into_the_default_frame(tmp_path):
+    """Deleting a frame must not destroy the cards that live in it.
 
-    Cards from other frames and frame-less cards must survive. The empty
-    ``card_ids`` below is deliberate: membership is derived from
-    ``Card.frame_id`` via ``add_card``, exactly like the HTTP route does.
+    Cards must always stay reachable from some frame, so they are re-homed
+    into the board's default frame. Cards from other frames and frame-less
+    cards are untouched. The empty ``card_ids`` below is deliberate:
+    membership is derived from ``Card.frame_id`` via ``add_card``, exactly
+    like the HTTP route does.
     """
     path = tmp_path / "board.json"
 
@@ -86,18 +88,22 @@ def test_delete_frame_cascades_to_its_cards(tmp_path):
     s1.delete_frame("drop")
 
     assert s1.get_frame("drop") is None
-    assert s1.get_card("d1") is None
-    assert s1.get_card("d2") is None
-    # Untouched survivors.
-    assert [c.id for c in s1.get_cards_in_frame("keep")] == ["k1"]
+    # The cards survive: they are moved into the default frame, which the
+    # delete promotes from the frames that remain.
+    assert s1.get_card("d1").frame_id == "keep"
+    assert s1.get_card("d2").frame_id == "keep"
+    assert s1.get_frame("keep").is_reserved is True
+    assert sorted(c.id for c in s1.get_cards_in_frame("keep")) == ["d1", "d2", "k1"]
+    # Untouched survivor.
     assert s1.get_card("loose") is not None
-    assert [c.id for c in s1.get_all_cards()] == ["k1", "loose"]
+    assert sorted(c.id for c in s1.get_all_cards()) == ["d1", "d2", "k1", "loose"]
 
-    # The cascade must be persisted, not just in memory.
+    # The rescue and the promotion must be persisted, not just in memory.
     s2 = BoardStore(path=str(path))
     assert s2.get_frame("drop") is None
-    assert s2.get_card("d1") is None
-    assert sorted(c.id for c in s2.get_all_cards()) == ["k1", "loose"]
+    assert s2.get_card("d1").frame_id == "keep"
+    assert s2.get_frame("keep").is_reserved is True
+    assert sorted(c.id for c in s2.get_all_cards()) == ["d1", "d2", "k1", "loose"]
 
 
 def test_store_handles_missing_file_gracefully(tmp_path):

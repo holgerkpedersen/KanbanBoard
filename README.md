@@ -6,8 +6,10 @@ disk** as JSON, so it survives restarts with no database.
 
 ## Features
 
-- **Frames (columns):** create, rename inline, delete (cascades to its cards), and
-  drag-and-drop to reorder horizontally.
+- **Frames (columns):** create, rename inline, delete (its cards move into the
+  default frame instead of being lost), and drag-and-drop to reorder horizontally.
+  The board's first frame is its default frame: it cannot be deleted and it holds
+  the cards of any deleted frame, so every card always stays in a frame.
 - **Cards (tasks):** create, edit (title / description / tags / system field),
   delete, and drag-and-drop vertically within a frame or horizontally across frames.
 - **Descriptions are effectively unlimited:** the field carries no `maxlength`, so
@@ -116,7 +118,7 @@ All mutating requests require the header `X-Requested-With: XMLHttpRequest`.
 | POST   | `/api/frames`         | Create frame `{title}`               |
 | GET    | `/api/frames/<id>`    | Read a frame                         |
 | PUT    | `/api/frames/<id>`    | Rename frame `{title}`               |
-| DELETE | `/api/frames/<id>`     | Delete frame (cascades to cards)     |
+| DELETE | `/api/frames/<id>`     | Delete frame; cards move to the default frame (`?move_to=<id>` to choose) |
 | POST   | `/api/frames/reorder` | Reorder frames `{order:[ids]}`       |
 | GET    | `/api/frames/board`   | Frames with their cards (for render) |
 | GET    | `/api/cards`          | List all cards                       |

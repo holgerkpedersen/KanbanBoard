@@ -187,12 +187,24 @@ def test_delete_frame_move_to_keeps_cards(client):
     ]
 
 
-def test_delete_frame_without_move_to_still_cascades(client):
+def test_delete_frame_without_move_to_moves_cards_to_the_default_frame(client):
+    """A plain delete must not destroy cards.
+
+    The default (reserved) frame is where a deleted column's cards go when the
+    caller names no destination, so forgetting ``?move_to=`` loses nothing.
+    """
     resp = client.delete("/api/frames/drop", headers=CSRF_HEADERS)
     assert resp.status_code == 204
-    assert client.store.get_card("d1") is None
-    assert client.store.get_card("d2") is None
-    assert client.store.get_card("k1") is not None
+
+    assert client.store.get_frame("drop") is None
+    assert client.store.get_card("d1") is not None
+    assert client.store.get_card("d2") is not None
+    assert client.store.get_card("d1").frame_id == "keep"
+    assert sorted(c.id for c in client.store.get_cards_in_frame("keep")) == [
+        "d1",
+        "d2",
+        "k1",
+    ]
 
 
 def test_delete_frame_with_invalid_move_to_is_rejected(client):
@@ -231,3 +243,73 @@ def test_put_rejects_non_boolean_is_reserved(client):
         "/api/frames/drop", json={"is_reserved": "yes"}, headers=CSRF_HEADERS
     )
     assert resp.status_code == 400
+
+
+# ---- the board always keeps a default frame -------------------------------
+def test_first_created_frame_becomes_the_default_frame():
+    """A fresh board's first column is the undeletable default frame.
+
+    Regression: a board created through the UI has no reserved frame, so
+    deleting a column passed no ``move_to`` and the store cascade-deleted
+    every card in it.
+    """
+    from conftest import TEST_CSRF_HEADER, TEST_CSRF_TOKEN
+    from src.agent1 import create_app
+
+    app = create_app()
+    app.config["TESTING"] = True
+    app.config["TEST_CSRF_TOKEN"] = TEST_CSRF_TOKEN
+    c = app.test_client()
+    csrf = {"X-Requested-With": "XMLHttpRequest", **TEST_CSRF_HEADER}
+
+    first = c.post("/api/frames", json={"title": "New"}, headers=csrf).get_json()
+    second = c.post("/api/frames", json={"title": "Done"}, headers=csrf).get_json()
+
+    assert first["is_reserved"] is True
+    assert second["is_reserved"] is False
+
+    # The default frame cannot be deleted, so a fallback frame always exists.
+    assert c.delete(f"/api/frames/{first['id']}", headers=csrf).status_code == 409
+
+
+def test_deleting_a_frame_on_a_default_less_board_rescues_its_cards(tmp_path):
+    """Deleting a frame must never destroy its cards, even on a legacy board.
+
+    A board file written before the default frame existed has frames but none
+    reserved. The delete promotes the first remaining frame instead of
+    cascading into it -- and loading the board alone writes nothing.
+    """
+    seed = {
+        "frames": [
+            {"id": "f1", "title": "New", "card_ids": ["c1"]},
+            {"id": "f2", "title": "Scratch", "card_ids": ["c2"]},
+        ],
+        "cards": [
+            {"id": "c1", "title": "keep", "frame_id": "f1"},
+            {"id": "c2", "title": "rescue", "frame_id": "f2"},
+        ],
+        "sync": {},
+    }
+    import json
+
+    path = tmp_path / "board.json"
+    path.write_text(json.dumps(seed), encoding="utf-8")
+    before = path.stat().st_mtime_ns
+
+    store = BoardStore(path=str(path))
+    # Opening a board must not rewrite it.
+    assert path.stat().st_mtime_ns == before
+    assert store.get_reserved_frame() is None
+
+    assert store.delete_frame("f2") is True
+    assert store.get_card("c2") is not None
+    assert store.get_card("c2").frame_id == "f1"
+    # The promotion is persisted together with the delete.
+    assert BoardStore(path=str(path)).get_frame("f1").is_reserved is True
+
+
+def test_store_refuses_to_delete_the_default_frame(tmp_path):
+    s = _reserved_board(tmp_path)
+    assert s.delete_frame("keep") is False
+    assert s.get_frame("keep") is not None
+    assert s.get_card("k1") is not None

@@ -190,8 +190,8 @@ def test_a_cycle_is_broken_rather_than_kept(tmp_path):
     assert not (parents["x"] == "y" and parents["y"] == "x")
 
 
-def test_deleting_a_frame_deletes_its_cards_without_orphaning_children(tmp_path):
-    """The frame-delete path removes cards too, so it must repair as well."""
+def test_deleting_a_frame_keeps_its_cards_in_the_default_frame(tmp_path):
+    """Deleting a frame re-homes its cards, so no parent id is ever orphaned."""
     store, _ = _store(
         tmp_path,
         [
@@ -201,12 +201,34 @@ def test_deleting_a_frame_deletes_its_cards_without_orphaning_children(tmp_path)
         ],
         frame_titles=("New", "Scratch"),
     )
-    # "gone" and "kid" live in frame f2 so deleting f2 removes them.
+    # "gone" and "kid" live in frame f2 so deleting f2 touches them.
     for card_id in ("gone", "kid"):
         store.move_card(card_id, "f2")
 
     assert store.delete_frame("f2") is True
 
+    # The cards survive in the default frame and keep their parent links,
+    # which still resolve because no card in the chain was removed.
+    assert store.get_card("gone").frame_id == "f1"
+    assert store.get_card("kid").frame_id == "f1"
     parents = _parents(store)
-    assert "gone" not in parents and "kid" not in parents
-    assert parents["keep"] == ""
+    assert parents == {"keep": "", "gone": "keep", "kid": "gone"}
+
+
+def test_deleting_a_card_closes_the_gap_for_its_children(tmp_path):
+    """The card-delete path is the one that has to repair parent ids."""
+    store, _ = _store(
+        tmp_path,
+        [
+            _card("keep", "Keep"),
+            _card("gone", "Gone", parent_id="keep"),
+            _card("kid", "Kid", parent_id="gone"),
+        ],
+    )
+
+    store.delete_card("gone")
+
+    parents = _parents(store)
+    assert "gone" not in parents
+    # The child inherits the deleted card's parent instead of dangling.
+    assert parents["kid"] == "keep"
