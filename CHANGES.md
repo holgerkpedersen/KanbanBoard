@@ -2,7 +2,32 @@
 
 All notable changes to this board app are documented here, newest first.
 
-## 2026-11-28 (latest) — Fix: the silent first-frame fallback now warns
+## 2026-11-29 (latest) — Fix: tests no longer pollute the shared issue↔card map
+
+- **Problem.** `kanban_sync.DATA_DIR` is `Path(os.environ.get("KANBAN_WORKING_DIR",
+  "data"))` — a **relative** path resolved against the cwd at import time, and
+  `CARD_ID_MAP_PATH` and both queues derive from it. Nothing stopped a test from
+  writing them, so a pytest run wrote the **live** map that Agent1 shares. The
+  map was found with 756 entries, 618 of them junk whose keys embedded the
+  writer's temp root (`iss-best-effort-except-C__Users_..._pytest_of_...`).
+- **Why it mattered.** The junk was not inert. `linked_card_ids()` treats any key
+  whose *value* starts with `iss-` as a card id, so a junk key holding a real
+  card id reported that card as integrated against an issue that never existed.
+- **Fix, two parts.** (1) `src/agent1/id_map_maintenance.py` prunes entries that
+  are provably unusable — a side containing a temp path or a `pytest_of` marker,
+  or a side that is neither a 32-hex card id nor an `iss-` issue id (the `i-1`
+  placeholder). Pruning is symmetric, so `resolve_id` never returns half of a
+  pair. (2) A session-wide autouse fixture in `tests/conftest.py` redirects
+  `DATA_DIR`, both queues and `CARD_ID_MAP_PATH` into a temp dir, so a test that
+  *forgets* to patch cannot reach the real files; file names are preserved.
+- **Verified on the real path.** The live `data/.card_id_map.json` is
+  byte-identical (`sha256 b8eba240…`, 10535 bytes) before and after a **full**
+  407-test run, with no new `.bak` files; a check of the 215 keys dropped
+  against the Nov-14 backup found **0** whose partner is a live board card, so no
+  real link was lost. `tests/test_shared_sync_isolation.py` asserts the redirect
+  is in force.
+
+## 2026-11-28 — Fix: the silent first-frame fallback now warns
 
 - **Problem.** `_resolve_frame_id` falls back to the board's *first* frame when
   no column matches the requested title. The fallback itself is right — a board

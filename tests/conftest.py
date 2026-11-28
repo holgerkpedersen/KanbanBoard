@@ -90,3 +90,44 @@ def _harden_pytest_temp_cleanup() -> None:
 
 
 _harden_pytest_temp_cleanup()
+
+
+@pytest.fixture(scope="session", autouse=True)
+def _no_test_writes_the_shared_sync_files(tmp_path_factory):
+    """Redirect ``kanban_sync``'s shared cross-repo paths into a temp dir.
+
+    ``kanban_sync.DATA_DIR`` is ``Path(os.environ.get("KANBAN_WORKING_DIR",
+    "data"))`` — a *relative* path resolved against the cwd at import time, and
+    ``CARD_ID_MAP_PATH`` derives from it.  A test that touches the id map or a
+    queue without patching these writes the REAL files Agent1 shares.  That is
+    not hypothetical: the live ``data/.card_id_map.json`` was found holding 756
+    entries, 618 of them junk whose keys embedded the writer's pytest temp root
+    (``iss-best-effort-except-C__Users_..._pytest_of_...``), and those junk keys
+    made ``linked_card_ids()`` report unrelated cards as integrated.
+
+    Per-test fixtures still point ``DATA_DIR`` at ``tmp_path``; this session
+    default only guarantees that a test which *forgets* cannot reach the real
+    files.  File NAMES are preserved (``.card_id_map.json``) because tests
+    assert on them, and the originals are restored at session end.
+    """
+    import src.agent1.kanban_sync as ks
+
+    root = tmp_path_factory.mktemp("shared_sync")
+    names = (
+        "DATA_DIR",
+        "QUEUE_AGENT1_TO_KANBAN",
+        "QUEUE_KANBAN_TO_AGENT1",
+        "CARD_ID_MAP_PATH",
+    )
+    saved = {name: getattr(ks, name, None) for name in names}
+
+    ks.DATA_DIR = root
+    ks.QUEUE_AGENT1_TO_KANBAN = root / "queue-agent1-to-kanban"
+    ks.QUEUE_KANBAN_TO_AGENT1 = root / "queue-kanban-to-agent1"
+    ks.CARD_ID_MAP_PATH = root / ".card_id_map.json"
+    try:
+        yield root
+    finally:
+        for name, value in saved.items():
+            if value is not None:
+                setattr(ks, name, value)
