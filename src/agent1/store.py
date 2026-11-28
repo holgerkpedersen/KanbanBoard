@@ -6,7 +6,8 @@ import time
 import uuid
 from typing import Any, Dict, List, Optional
 
-from .models import Card, Frame
+from .models import VALID_STATUSES, Card, Frame
+from .move_check import reconcile_status
 
 #: Transient OS error codes worth retrying inside a guarded atomic write.
 #: ``ERROR_SHARING_VIOLATION`` (32) is the recurring Windows failure where
@@ -200,6 +201,34 @@ class BoardStore:
             frame = self._frames.get(card.frame_id)
             if frame and card.id not in frame.card_ids:
                 frame.card_ids.append(card.id)
+
+        # Repair the card status of a board written before the move check.
+        if self._repair_card_statuses():
+            self._save()
+
+    def _repair_card_statuses(self) -> int:
+        """Align each card's status with the column it sits in; return how many.
+
+        A card's frame says where it is and its status says where it is in the
+        workflow, and the two must agree.  ``POST /api/cards/<id>/move`` keeps
+        them in step, but cards moved *before* that check existed were never
+        repaired, so they sat in "Finished" while still claiming to be
+        ``open`` and the board rendered the wrong badge.
+
+        The decision comes from :func:`move_check.reconcile_status`, the same
+        rule a move applies, so an unrecognised column changes nothing and
+        finished work is never silently reopened.
+        """
+        repaired = 0
+        for card in self._cards.values():
+            frame = self._frames.get(card.frame_id)
+            if frame is None:
+                continue
+            decision = reconcile_status(card, frame.title)
+            if decision.status_changed and decision.status in VALID_STATUSES:
+                card.status = decision.status
+                repaired += 1
+        return repaired
 
     # ---- frames ------------------------------------------------------------
     def add_frame(self, frame: Frame) -> None:

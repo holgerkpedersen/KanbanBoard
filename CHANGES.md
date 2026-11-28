@@ -2,6 +2,32 @@
 
 All notable changes to this board app are documented here, newest first.
 
+## 2026-11-28 (latest) — Fix: a card already on the board keeps its status in step
+
+- **Problem.** The move check keeps `Card.status` in step with the destination
+  column, but it only runs on a *move*. Cards moved before it existed were
+  never repaired, so the live board held 16 of 39 cards sitting in **Finished**
+  or **Quality & Assurance** while still claiming to be `open` — the card list
+  rendered the wrong badge for work that was already done.
+- **Fix.** `BoardStore._load` now calls `_repair_card_statuses()`, which aligns
+  every card to the column it already occupies and persists only when
+  something actually changed. The decision comes from
+  `move_check.reconcile_status`, a name that delegates to the existing
+  `plan_move`; the column/status rule therefore stays in one place instead of
+  being restated. An unrecognised column still changes nothing and finished
+  work is still never reopened.
+- **Deliberately not a watcher.** The repair runs from `_load` (reached only by
+  `__init__`/`set_path`), not from a file watcher, so a rebuilt store cannot
+  loop on its own writes.
+- **Tests.** `tests/test_store_status_repair.py` runs against the real
+  `BoardStore._load` path: Finished→`done`, Quality & Assurance→`reviewing`,
+  persistence plus idempotency, an unknown column left alone, finished work
+  never reopened, a card with no frame ignored, and a coherent board not
+  rewritten.
+- **Live board.** Reloading turned 16 drifted cards into 0; the one remaining
+  mismatch (a card in **New** whose issue was `resolved`) was moved to
+  **Finished** through `POST /api/cards/<id>/move`, not by editing JSON.
+
 ## 2026-11-28 (latest) — Fix: a long card description is readable in the tree view
 
 - **Problem.** The tree view cut every description at 120 characters

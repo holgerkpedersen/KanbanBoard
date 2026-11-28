@@ -113,6 +113,24 @@ class MoveDecision:
         }
 
 
+def reconcile_status(card: Card, frame_title: Optional[str]) -> MoveDecision:
+    """Repair a card whose status disagrees with the column it already sits in.
+
+    This is deliberately the *same* rule as :func:`plan_move` and delegates to
+    it, because a card that is already in a column is in exactly the state a
+    move produces.  The rule therefore stays in one place: an unknown column
+    makes no claim, finished work is never silently reopened, and otherwise
+    the column wins.
+
+    It exists as its own name because it is applied *without* a move, by
+    :meth:`store.BoardStore._repair_card_statuses`, to heal boards written
+    before the move check existed.  Those boards hold cards sitting in
+    "Finished" and "Quality & Assurance" that still claim to be ``open``,
+    so the board list showed the wrong badge for work that was already done.
+    """
+    return plan_move(card, frame_title)
+
+
 def plan_move(card: Card, dest_title: Optional[str]) -> MoveDecision:
     """Decide the post-move status and sanity-check that the card belongs there.
 
