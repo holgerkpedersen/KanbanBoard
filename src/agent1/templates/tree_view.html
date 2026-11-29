@@ -316,6 +316,12 @@
           <option value="">— None —</option>
         </select>
       </label>
+      <!-- The same flag as on the board: the tree edits the same cards, and
+           unticking Ready is the only way out of the read-only lock. -->
+      <label class="modal-ready-field">
+        <input id="card-ready" name="ready" type="checkbox" />
+        Ready to be worked on by Agent1
+      </label>
       <div id="card-id-field" class="modal-id-field" hidden>
         <span class="modal-id-label">Card ID</span>
         <div class="modal-id-row">
@@ -323,10 +329,11 @@
           <button id="card-id-copy" class="btn modal-id-copy" type="button">Copy</button>
         </div>
       </div>
+      <p id="card-lock-notice" class="card-lock-notice" role="status" hidden></p>
       <p id="card-dates" class="modal-dates" hidden></p>
       <div class="modal-actions">
         <button type="button" class="btn" data-close>Cancel</button>
-        <button type="submit" class="btn btn-primary">Save</button>
+        <button id="card-save" type="submit" class="btn btn-primary">Save</button>
       </div>
     </form>
   </div>
@@ -351,6 +358,7 @@
   </script>
   <script src="{{ url_for('static', filename='search.js') }}" defer></script>
   <script src="{{ url_for('static', filename='cardid.js') }}" defer></script>
+  <script src="{{ url_for('static', filename='cardlock.js') }}" defer></script>
   <script src="{{ url_for('static', filename='boardapi.js') }}" defer></script>
   <script src="{{ url_for('static', filename='treeview.js') }}" defer></script>
 </body>

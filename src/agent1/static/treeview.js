@@ -452,8 +452,86 @@
     }
 
     $("#card-modal-title").textContent = card ? "Edit card" : "New card";
+    syncCardLock(card);
     cardModal.classList.remove("hidden");
     $("#card-title").focus();
+  }
+
+  // Hand the editor's fields to the shared CardLock helper. A Ready card is
+  // read-only on the server, so it must look read-only here too -- the tree
+  // edits the very same cards as the board.
+  function syncCardLock(card) {
+    if (!window.CardLock) return false;
+    var fields = CardLock.fieldIds().map(function (id) {
+      return $("#" + id);
+    });
+    return CardLock.applyLock(
+      {
+        fields: fields,
+        notice: $("#card-lock-notice"),
+        save: $("#card-save")
+      },
+      card
+    );
+  }
+
+  // The editor's current values, in the shape CardLock compares against.
+  function currentCardFormValues() {
+    return {
+      title: $("#card-title").value,
+      text: $("#card-text").value,
+      tags: $("#card-tags").value.split(","),
+      system: $("#card-system").value,
+      status: $("#card-status") ? $("#card-status").value : undefined,
+      parentId: $("#card-parent") ? ($("#card-parent").value || "").trim() : undefined,
+      frameId: $("#card-frame") ? $("#card-frame").value : undefined
+    };
+  }
+
+  // Unticking Ready is the way out of the lock. Ready is written on its own
+  // here, not together with the content: the server freezes the *stored* card,
+  // so it must see the untick before the next content save or that save is
+  // refused as an edit to a Ready card.
+  var treeReadyBox = $("#card-ready");
+  if (treeReadyBox) {
+    treeReadyBox.addEventListener("change", function () {
+      if (!editing || !editing.cardId) {
+        // A new card is always writable: Save writes the flag with the content.
+        syncCardLock(null);
+        return;
+      }
+      var wanted = treeReadyBox.checked;
+      var liveCard = state.cards[editing.cardId];
+
+      // Ticking Ready freezes what the server already holds, so ticking it with
+      // unsaved edits would pin the old text and lose the edit on reopen.
+      if (wanted && window.CardLock && CardLock.hasPendingChanges(currentCardFormValues(), liveCard)) {
+        treeReadyBox.checked = false;
+        alert(
+          "Save your changes first: a Ready card is read-only, so ticking Ready now " +
+            "would drop the edits you have not saved yet."
+        );
+        return;
+      }
+
+      treeReadyBox.disabled = true;
+      BoardApi.Api.setCardReady(editing.cardId, wanted)
+        .then(function () {
+          if (liveCard) liveCard.ready = wanted;
+          treeReadyBox.checked = wanted;
+        })
+        ["catch"](function (err) {
+          // The server refuses to untick an integrated card; revert the box so
+          // the tick never claims a state that was not saved.
+          treeReadyBox.checked = !wanted;
+          alert(err.message);
+        })
+        .then(function () {
+          treeReadyBox.disabled = false;
+          syncCardLock(state.cards[editing.cardId]);
+          reload();
+        });
+    });
   }
 
   function closeCardModal() {
@@ -508,6 +586,14 @@
   if (cardForm) {
     cardForm.addEventListener("submit", function (e) {
       e.preventDefault();
+      // A Ready card is read-only on the server. The fields are disabled, but a
+      // submit can still be reached, so the refusal is repeated here instead of
+      // being sent and bounced with a 409.
+      var liveCard = editing && editing.cardId ? state.cards[editing.cardId] : null;
+      if (window.CardLock && CardLock.isLocked(liveCard)) {
+        alert(CardLock.noticeText(liveCard));
+        return;
+      }
       var title = $("#card-title").value.trim();
       var text = $("#card-text").value.trim();
       var tags = $("#card-tags")

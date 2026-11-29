@@ -41,6 +41,68 @@ def _parse_ready(value: Any) -> bool:
     return value
 
 
+def _card_is_integrated(card_id: str) -> bool:
+    """True when the shared map links this card to an Agent1 issue.
+
+    "Integrated" means the card and an Agent1 issue are one piece of work, as
+    recorded in ``.card_id_map.json``. A missing sync module or an unreadable
+    map answers ``False``: the guard must degrade to "not integrated" instead
+    of failing the request, exactly like ``GET /api/cards/linked``.
+    """
+    kb = _get_kanban_sync()
+    if kb is None:
+        return False
+    try:
+        return card_id in kb.linked_card_ids()
+    except Exception:  # noqa: BLE001 — a stale map must not 500 the board
+        return False
+
+
+#: Card fields a Ready (read-only) card freezes. Excluded on purpose:
+#: ``ready`` itself (unticking is how the card is unlocked), ``updated_at``
+#: and ``id``.
+_LOCKED_FIELDS = ("title", "text", "system", "tags", "status", "frame_id", "parent_id")
+
+
+def _content_signature(card: Card) -> tuple:
+    """The card's editable content as a comparable value.
+
+    A Ready card is read-only, but both editors POST *every* field on save, so
+    "was this a change?" cannot be answered per-field. Comparing the whole
+    signature lets an unchanged save through (it is an echo, not an edit) while
+    refusing anything that would really alter the card.
+    """
+    return tuple(
+        tuple(value) if isinstance(value := getattr(card, name, None), list) else value
+        for name in _LOCKED_FIELDS
+    )
+
+
+def _proposed_signature(card: Card, changes: Dict[str, Any]) -> tuple:
+    """The signature the card *would* have once ``changes`` are applied."""
+    values = {name: changes.get(name, getattr(card, name, None)) for name in _LOCKED_FIELDS}
+    return tuple(
+        tuple(value) if isinstance(value, list) else value for value in values.values()
+    )
+
+
+def _locked_error(card: Card) -> Response:
+    """409 response for an edit to a card that is Ready (read-only).
+
+    Returns a complete response (headers *and* status) so every call site is a
+    plain ``return _locked_error(card)``: wrapping the result again in
+    ``apply_security_headers`` would hand it a tuple instead of a Response.
+    """
+    resp = jsonify({
+        "error": (
+            f'card {card.id} is Ready and read-only; untick Ready to change it '
+            "(an integrated card keeps Ready)"
+        )
+    })
+    resp.status_code = 409
+    return apply_security_headers(resp)
+
+
 def _dedupe_card_tags(tags: list[str]) -> list[str]:
     """De-duplicate card tags (case-insensitive, order preserved).
 
@@ -192,47 +254,86 @@ def create_card_blueprint(store: BoardStore) -> Blueprint:
         if card is None:
             return jsonify({"error": "not found"}), 404
         data: Dict[str, Any] = request.get_json(silent=True) or {}
+        # Validate first, apply second. A Ready (read-only) card must be refused
+        # *before* any field is written, otherwise a locked card would be half
+        # updated by the time the refusal is decided.
+        changes: Dict[str, Any] = {}
         if "title" in data:
             try:
-                card.title = validate_card_title(str(data["title"]))
+                changes["title"] = validate_card_title(str(data["title"]))
             except ValueError as exc:
                 return jsonify({"error": str(exc)}), 400
         if "text" in data:
             try:
-                card.text = validate_card_text(str(data["text"]))
+                changes["text"] = validate_card_text(str(data["text"]))
             except ValueError as exc:
                 return jsonify({"error": str(exc)}), 400
         if "system" in data:
             try:
-                card.system = validate_card_system(str(data["system"]))
+                changes["system"] = validate_card_system(str(data["system"]))
             except ValueError as exc:
                 return jsonify({"error": str(exc)}), 400
         if "tags" in data:
             raw_tags = data["tags"]
-            card.tags = _dedupe_card_tags(
+            changes["tags"] = _dedupe_card_tags(
                 [str(t) for t in raw_tags] if isinstance(raw_tags, list) else []
             )
         if "status" in data:
             new_status = str(data["status"])
             if new_status not in VALID_STATUSES:
                 return jsonify({"error": f"invalid status: {new_status!r}"}), 400
-            card.status = new_status
-        if "ready" in data:
-            try:
-                card.ready = _parse_ready(data["ready"])
-            except ValueError as exc:
-                return jsonify({"error": str(exc)}), 400
+            changes["status"] = new_status
         if "frame_id" in data:
             fid = str(data["frame_id"])
             if store.get_frame(fid) is None:
                 return jsonify({"error": "frame not found"}), 404
-            card.frame_id = fid
+            changes["frame_id"] = fid
         if "parent_id" in data:
             pid = str(data["parent_id"])
             # Validate that the parent exists (empty string means no parent).
             if pid and store.get_card(pid) is None:
                 return jsonify({"error": f"parent not found: {pid}"}), 404
-            card.parent_id = pid
+            changes["parent_id"] = pid
+        new_ready: bool | None = None
+        if "ready" in data:
+            try:
+                new_ready = _parse_ready(data["ready"])
+            except ValueError as exc:
+                return jsonify({"error": str(exc)}), 400
+
+        # --- the Ready lock -------------------------------------------------
+        # Ready is the user's go-ahead, and a card that is being built must not
+        # change underneath the work. Both editors submit every field on save,
+        # so an identical re-send is accepted (an echo, not an edit); anything
+        # that really differs is refused.
+        if card.ready and _proposed_signature(card, changes) != _content_signature(card):
+            return _locked_error(card)
+        # An integrated card is shared with an Agent1 issue, so its approval is
+        # pinned on: unticking it would stall the work the link represents.
+        if new_ready is False and card.ready and _card_is_integrated(card.id):
+            return apply_security_headers(
+                jsonify({
+                    "error": (
+                        f"card {card.id} is integrated with an Agent1 issue; "
+                        "Ready cannot be turned off"
+                    )
+                })
+            ), 409
+
+        # A save that changes nothing is an echo, not an edit: both editors send
+        # every field at once, so re-sending them untouched must not bump the
+        # timestamp or push a pointless update to Agent1.
+        unchanged = (
+            _proposed_signature(card, changes) == _content_signature(card)
+            and (new_ready is None or new_ready == card.ready)
+        )
+        if unchanged:
+            return apply_security_headers(jsonify(card.to_dict()))
+
+        for name, value in changes.items():
+            setattr(card, name, value)
+        if new_ready is not None:
+            card.ready = new_ready
         # Any accepted update refreshes the card's updated_at timestamp.
         card.updated_at = now_iso()
         store.update_card(card)
@@ -317,6 +418,20 @@ def create_card_blueprint(store: BoardStore) -> Blueprint:
         except ValueError as exc:
             return jsonify({"error": str(exc)}), 400
 
+        # An integrated card belongs to an Agent1 issue as much as to the board,
+        # so its approval is pinned on: turning Ready off would revoke the
+        # go-ahead the integration is acting on. Ticking it on stays allowed.
+        existing = current_store().get_card(card_id)
+        if not ready and existing is not None and existing.ready and _card_is_integrated(card_id):
+            return apply_security_headers(
+                jsonify({
+                    "error": (
+                        f"card {card_id} is integrated with an Agent1 issue; "
+                        "Ready cannot be turned off"
+                    )
+                })
+            ), 409
+
         card = current_store().set_card_ready(card_id, ready)
         if card is None:
             return jsonify({"error": "not found"}), 404
@@ -338,6 +453,10 @@ def create_card_blueprint(store: BoardStore) -> Blueprint:
             return jsonify({"error": "not found"}), 404
         store = current_store()
         card = store.get_card(card_id)
+        # A Ready card is being built or is already integrated: deleting it
+        # would pull the work out from under Agent1. Untick Ready first.
+        if card.ready:
+            return _locked_error(card)
 
         store.delete_card(card_id)
 
@@ -360,6 +479,12 @@ def create_card_blueprint(store: BoardStore) -> Blueprint:
         card = store.get_card(card_id)
         if card is None:
             return jsonify({"error": "not found"}), 404
+        # A Ready card is read-only, and the column is part of its content: a
+        # card must not change column while it is being built. A move to the
+        # column it already sits in changes nothing, so it stays allowed.
+        target = (request.get_json(silent=True) or {}).get("frame_id")
+        if card.ready and target != card.frame_id:
+            return _locked_error(card)
         data: Dict[str, Any] = request.get_json(silent=True) or {}
         fid = data.get("frame_id")
         moved_frame = store.get_frame(fid) if isinstance(fid, str) else None

@@ -113,6 +113,7 @@
         <input id="card-ready" name="ready" type="checkbox" />
         Ready to be worked on by Agent1
       </label>
+      <p id="card-lock-notice" class="card-lock-notice" role="status" hidden></p>
       <div id="card-id-field" class="modal-id-field" hidden>
         <span class="modal-id-label">Card ID</span>
         <div class="modal-id-row">
@@ -123,7 +124,7 @@
       <p id="card-dates" class="modal-dates" hidden></p>
       <div class="modal-actions">
         <button type="button" class="btn" data-close>Cancel</button>
-        <button type="submit" class="btn btn-primary">Save</button>
+        <button id="card-save" type="submit" class="btn btn-primary">Save</button>
       </div>
     </form>
   </div>
@@ -205,6 +206,7 @@
   <script src="{{ url_for('static', filename='dnd.js') }}" defer></script>
   <script src="{{ url_for('static', filename='search.js') }}" defer></script>
   <script src="{{ url_for('static', filename='cardid.js') }}" defer></script>
+  <script src="{{ url_for('static', filename='cardlock.js') }}" defer></script>
   <script src="{{ url_for('static', filename='modalwidth.js') }}" defer></script>
   <script src="{{ url_for('static', filename='main.js') }}" defer></script>
 </body>

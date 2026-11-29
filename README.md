@@ -93,9 +93,24 @@ because `status` cannot express it: a draft can legitimately sit in "Planned"
 while it is still being written.
 
 - A new card is **not** ready — nothing is worked on by surprise.
-- Tick **Ready** on the card (or in the card editor) to approve it.
+- Tick **Ready** on the card (or in the card editor) to approve it. Both the
+  board and the tree view have the checkbox, because they edit the same cards.
 - `POST /api/cards/<id>/ready` sets it in one click and never rewrites the
   description; the change is mirrored to Agent1 like any other card edit.
+
+**A Ready card is read-only.** While the flag is set the routes refuse every
+content change (title, description, tags, system, status, parent, column) and
+refuse delete and move with `409` — a card that is being built must not change
+under the build. Two calls still get through, on purpose:
+
+- **Saving the card unchanged.** Both editors submit every field on save, so an
+  echo of the stored values is not treated as an edit (it also sends no
+  `card_update` to Agent1).
+- **Work.** Ready exists to permit it.
+
+Unticking Ready is the only way out, so no editor may disable that checkbox.
+Once Agent1 reports the card as integrated, the flag is pinned on: `409` on any
+attempt to set it back to Not ready.
 
 While the flag is unset, Work answers:
 

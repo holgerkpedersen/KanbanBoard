@@ -718,9 +718,26 @@ function openCardModal(frameId, card) {
     }
   }
   $("#card-modal-title").textContent = card ? "Edit card" : "New card";
+  syncCardLock(card);
   resetCardModalWidth();
   cardModal.classList.remove("hidden");
   $("#card-title").focus();
+}
+
+// Hand the editor's fields to the shared CardLock helper. A Ready card is
+// read-only on the server, so it must look read-only here as well: otherwise
+// the user retypes the whole description and only then meets a 409.
+function syncCardLock(card) {
+  if (!window.CardLock) return false;
+  const fields = CardLock.fieldIds().map((id) => $("#" + id));
+  return CardLock.applyLock(
+    {
+      fields,
+      notice: $("#card-lock-notice"),
+      save: $("#card-save"),
+    },
+    card
+  );
 }
 
 function closeCardModal() {
@@ -731,6 +748,64 @@ function closeCardModal() {
 cardModal.addEventListener("click", (e) => {
   if (e.target.hasAttribute("data-close")) closeCardModal();
 });
+
+// Unticking Ready in the editor is the way out of the lock. Ready is written
+// on its own here rather than together with the content, because the server
+// freezes the *stored* card: it must see the untick before (or without) the
+// next content save, or that save is refused as an edit to a Ready card.
+const modalReadyBox = $("#card-ready");
+if (modalReadyBox) {
+  modalReadyBox.addEventListener("change", async () => {
+    if (!editing) return;
+    if (!editing.card) {
+      // A new card is always writable: the flag is written by Save together
+      // with the content, so there is nothing to lock yet.
+      syncCardLock(null);
+      return;
+    }
+    const wanted = modalReadyBox.checked;
+
+    // Ticking Ready freezes whatever the server already holds, so ticking it
+    // with unsaved edits would pin the old text and lose the edit on reopen.
+    if (wanted && window.CardLock && CardLock.hasPendingChanges(currentCardFormValues(), editing.card)) {
+      modalReadyBox.checked = false;
+      alert(
+        "Save your changes first: a Ready card is read-only, so ticking Ready now " +
+          "would drop the edits you have not saved yet."
+      );
+      return;
+    }
+
+    modalReadyBox.disabled = true;
+    try {
+      const saved = await Api.setCardReady(editing.card.id, wanted);
+      editing.card = Object.assign({}, editing.card, { ready: Boolean(saved.ready) });
+      modalReadyBox.checked = editing.card.ready;
+    } catch (err) {
+      // The server refuses to untick an integrated card; revert the box so the
+      // tick never claims a state that was not saved.
+      modalReadyBox.checked = !wanted;
+      alert(err.message);
+    } finally {
+      modalReadyBox.disabled = false;
+      syncCardLock(editing && editing.card);
+      render();
+    }
+  });
+}
+
+// The editor's current values, in the shape CardLock compares against. The
+// board editor does not edit status or column, so those stay undefined and the
+// comparison skips them instead of reading a missing field as "cleared".
+function currentCardFormValues() {
+  return {
+    title: $("#card-title").value,
+    text: $("#card-text").value,
+    tags: $("#card-tags").value.split(","),
+    system: $("#card-system").value,
+    parentId: ($("#card-parent").value || "").trim(),
+  };
+}
 
 // Copy button inside the editor: type="button", so it never submits the form.
 const cardIdCopyBtn = $("#card-id-copy");
@@ -748,6 +823,13 @@ if (cardIdCopyBtn) {
 
 cardForm.addEventListener("submit", async (e) => {
   e.preventDefault();
+  // A Ready card is read-only on the server. The fields are disabled, but a
+  // submit can still be reached (Enter in the title, or a re-enabled button),
+  // so the refusal is repeated here instead of being sent and bounced.
+  if (window.CardLock && CardLock.isLocked(editing && editing.card)) {
+    alert(CardLock.noticeText(editing.card));
+    return;
+  }
   const title = $("#card-title").value.trim();
   const text = $("#card-text").value.trim();
   const tags = $("#card-tags")

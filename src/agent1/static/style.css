@@ -853,6 +853,29 @@ html, body {
   margin-top: 8px;
 }
 
+/* Shown when the edited card is Ready: the server treats it as read-only, so
+   the editor disables its fields and says why here (static/cardlock.js). */
+.card-lock-notice {
+  margin: 4px 0 12px;
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-left: 4px solid var(--accent);
+  border-radius: 6px;
+  background: var(--tag-bg);
+  color: var(--text);
+  font-size: 12px;
+}
+.card-lock-notice[hidden] {
+  display: none;
+}
+/* A disabled field must read as locked, not as an active input. */
+#card-form input:disabled,
+#card-form textarea:disabled,
+#card-form select:disabled {
+  opacity: 0.65;
+  cursor: not-allowed;
+}
+
 /* Transient, non-blocking notice for the move "coach" verdict
    (src/agent1/move_check.py). It reports; it never blocks a drag. */
 .board-notice {
