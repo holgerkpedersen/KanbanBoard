@@ -103,6 +103,13 @@ const Api = {
   updateCard: (id, card) => api("PUT", `/api/cards/${id}`, card),
   deleteCard: (id) => api("DELETE", `/api/cards/${id}`),
   workCard: (id) => api("POST", `/api/cards/${id}/work`, {}),
+  // The user's go-ahead for a card. Its own endpoint so a one-click toggle
+  // never rewrites the description, and a refusal (an integrated card, say)
+  // comes back as an error the checkbox can report. Keep in sync with
+  // boardapi.js: main.js has its own Api object, and the board view loads only
+  // this file - a method missing here breaks the Ready checkbox on the board.
+  setCardReady: (id, ready) =>
+    api("POST", `/api/cards/${id}/ready`, { ready: Boolean(ready) }),
   moveCard: (id, frameId, index) =>
     api("POST", `/api/cards/${id}/move`, { frame_id: frameId, index }),
   // Card ids linked to an Agent1 issue (read-only view of the shared
