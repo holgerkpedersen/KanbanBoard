@@ -81,7 +81,14 @@ def test_work_enqueues_card_work_with_title_and_text(synced):
     ).get_json()["id"]
     card = client.post(
         "/api/cards",
-        json={"title": "Work button", "text": "Send me", "frame_id": frame},
+        json={
+            "title": "Work button",
+            "text": "Send me",
+            "frame_id": frame,
+            # Work requires the user's go-ahead (the Ready flag); this test is
+            # about the payload, not about the gate.
+            "ready": True,
+        },
         headers=CSRF,
     ).get_json()
 

@@ -85,6 +85,24 @@ app. With gate 1 closed, Work answers:
 
 That message names gate 2, so a ticked checkbox is not proof the switch is on.
 
+### Per-card gate: Ready
+
+On top of the two switches, a card must be **Ready** before the Work button
+queues it. Readiness is the author's go-ahead, and it is a separate flag
+because `status` cannot express it: a draft can legitimately sit in "Planned"
+while it is still being written.
+
+- A new card is **not** ready — nothing is worked on by surprise.
+- Tick **Ready** on the card (or in the card editor) to approve it.
+- `POST /api/cards/<id>/ready` sets it in one click and never rewrites the
+  description; the change is mirrored to Agent1 like any other card edit.
+
+While the flag is unset, Work answers:
+
+```
+409 {"error": "card <id> is not ready to be worked on yet (tick Ready on the card first)"}
+```
+
 To enable sync on a machine that launches the app without exporting variables,
 copy `.env.example` to `.env` in the repo root and set:
 
@@ -122,11 +140,13 @@ All mutating requests require the header `X-Requested-With: XMLHttpRequest`.
 | POST   | `/api/frames/reorder` | Reorder frames `{order:[ids]}`       |
 | GET    | `/api/frames/board`   | Frames with their cards (for render) |
 | GET    | `/api/cards`          | List all cards                       |
-| POST   | `/api/cards`          | Create card `{frame_id, title, text?, tags?, system?}` |
+| POST   | `/api/cards`          | Create card `{frame_id, title, text?, tags?, system?, ready?}` |
 | GET    | `/api/cards/<id>`     | Read a card                          |
-| PUT    | `/api/cards/<id>`     | Update card `{title,text,tags,system?}` |
+| PUT    | `/api/cards/<id>`     | Update card `{title,text,tags,system?,ready?}` |
 | DELETE | `/api/cards/<id>`     | Delete a card                        |
 | POST   | `/api/cards/<id>/move`| Move card `{frame_id,index?}`; verifies the move and returns `verified` + a `coach` verdict |
+| POST   | `/api/cards/<id>/ready`| Tick or untick the card's Ready flag `{ready}`; returns the card |
+| POST   | `/api/cards/<id>/work`| Queue a `card_work` message for Agent1; refused with 409 while the card is not Ready |
 | GET    | `/api/boards`         | List catalog boards + active pointer |
 | POST   | `/api/boards/select`  | Open a catalog board `{catalog_id}`  |
 | POST   | `/api/boards/reset`   | Re-seed working copy from catalog    |

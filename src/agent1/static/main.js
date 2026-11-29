@@ -503,6 +503,33 @@ function renderCard(card) {
     });
   }
 
+  // Ready toggle: the user's go-ahead for the card. It is a state, so it is
+  // rendered on every card and saved through its own endpoint — optimistic in
+  // the UI, reverted when the server refuses, so the tick never lies.
+  const readyBox = $(".card-ready", node);
+  if (readyBox) {
+    readyBox.checked = Boolean(card.ready);
+    readyBox.addEventListener("click", (e) => {
+      // The card itself opens nothing on click today, but the drag handlers and
+      // future click handlers must not steal this one.
+      e.stopPropagation();
+    });
+    readyBox.addEventListener("change", async () => {
+      const wanted = readyBox.checked;
+      readyBox.disabled = true;
+      try {
+        const saved = await Api.setCardReady(card.id, wanted);
+        card.ready = Boolean(saved.ready);
+        readyBox.checked = card.ready;
+      } catch (err) {
+        readyBox.checked = !wanted;
+        alert(err.message);
+      } finally {
+        readyBox.disabled = false;
+      }
+    });
+  }
+
   $(".card-edit", node).addEventListener("click", () =>
     openCardModal(card.frame_id, card)
   );
@@ -650,6 +677,8 @@ function openCardModal(frameId, card) {
   refreshDescriptionCount();
   $("#card-tags").value = card ? (card.tags || []).join(", ") : "";
   $("#card-system").value = card ? card.system || "" : "";
+  const readyBox = $("#card-ready");
+  if (readyBox) readyBox.checked = Boolean(card && card.ready);
 
   // Populate the parent-card dropdown with every card on the board.
   const parentSelect = $("#card-parent");
@@ -726,6 +755,9 @@ cardForm.addEventListener("submit", async (e) => {
     .map((t) => t.trim())
     .filter(Boolean);
   const system = $("#card-system").value.trim();
+  // Ready is the user's go-ahead; the editor sets it alongside a new card.
+  const readyBox = $("#card-ready");
+  const ready = Boolean(readyBox && readyBox.checked);
   // Read parent_id from the dropdown; empty string means no parent.
   const parentId = ($("#card-parent").value || "").trim() || "";
   if (!title) return;
@@ -738,6 +770,7 @@ cardForm.addEventListener("submit", async (e) => {
         tags,
         system,
         parent_id: parentId,
+        ready,
       });
       Object.assign(editing.card, updated);
     } else {
@@ -747,6 +780,7 @@ cardForm.addEventListener("submit", async (e) => {
         tags,
         system,
         parent_id: parentId,
+        ready,
       });
       const frame = state.frames.find((f) => f.id === editing.frameId);
       frame.cards.push(created);

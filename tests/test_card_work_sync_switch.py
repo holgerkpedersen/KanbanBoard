@@ -92,7 +92,9 @@ def _board_app(tmp_path, monkeypatch, *, env_value=None, env_file_text=None):
     assert store.sync_allowed("agent1") is True
 
     card = client.post(
-        "/api/cards", json={"frame_id": "f1", "title": "Work me"}, headers=CSRF
+        "/api/cards",
+        json={"frame_id": "f1", "title": "Work me", "ready": True},
+        headers=CSRF,
     ).get_json()
     return client, app, queue, card["id"]
 

@@ -30,6 +30,17 @@ def _get_kanban_sync():
         return None
 
 
+def _parse_ready(value: Any) -> bool:
+    """Validate the card's "ready to be worked on" flag.
+
+    Only a strict JSON boolean is accepted. A truthy string like ``"false"``
+    would silently mean *true*, so anything else is a 400 rather than a guess.
+    """
+    if not isinstance(value, bool):
+        raise ValueError(f"ready must be true or false, got {value!r}")
+    return value
+
+
 def _dedupe_card_tags(tags: list[str]) -> list[str]:
     """De-duplicate card tags (case-insensitive, order preserved).
 
@@ -105,6 +116,7 @@ def create_card_blueprint(store: BoardStore) -> Blueprint:
             raw_status = data.get("status", "open")
             if not isinstance(raw_status, str) or raw_status not in VALID_STATUSES:
                 return jsonify({"error": f"invalid status: {raw_status!r}"}), 400
+            ready = _parse_ready(data.get("ready", False))
         except ValueError as exc:
             return jsonify({"error": str(exc)}), 400
         raw_tags = data.get("tags", [])
@@ -126,6 +138,7 @@ def create_card_blueprint(store: BoardStore) -> Blueprint:
             created_at=created,
             updated_at=created,
             status=raw_status,
+            ready=ready,
         )
         store.add_card(card, frame_id)
 
@@ -204,6 +217,11 @@ def create_card_blueprint(store: BoardStore) -> Blueprint:
             if new_status not in VALID_STATUSES:
                 return jsonify({"error": f"invalid status: {new_status!r}"}), 400
             card.status = new_status
+        if "ready" in data:
+            try:
+                card.ready = _parse_ready(data["ready"])
+            except ValueError as exc:
+                return jsonify({"error": str(exc)}), 400
         if "frame_id" in data:
             fid = str(data["frame_id"])
             if store.get_frame(fid) is None:
@@ -242,6 +260,9 @@ def create_card_blueprint(store: BoardStore) -> Blueprint:
         card = store.get_card(card_id)
         if card is None:
             return jsonify({"error": "not found"}), 404
+        # Pipeline diagnostics come first: "sync is off" and "this board never
+        # opted in" describe whether work *can* be queued at all, so they must
+        # not be masked by a readiness problem the user would fix in vain.
         if not _should_sync():
             return apply_security_headers(
                 jsonify({"error": "agent1 sync is not enabled for this board"})
@@ -251,6 +272,18 @@ def create_card_blueprint(store: BoardStore) -> Blueprint:
             return apply_security_headers(
                 jsonify({"error": "agent1 sync module unavailable"})
             ), 503
+        # "Ready" is the user's go-ahead. Working an unapproved card would hand
+        # Agent1 a draft, so it is refused here — the board says why instead of
+        # silently queueing nothing.
+        if not card.ready:
+            return apply_security_headers(
+                jsonify({
+                    "error": (
+                        f'card {card_id} is not ready to be worked on yet '
+                        "(tick Ready on the card first)"
+                    )
+                })
+            ), 409
         frame = store.get_frame(card.frame_id)
         kb.enqueue({
             "op": "card_work",
@@ -260,12 +293,44 @@ def create_card_blueprint(store: BoardStore) -> Blueprint:
                 "title": card.title,
                 "text": card.text,
                 "status": card.status,
+                "ready": card.ready,
                 "frame_title": frame.title if frame is not None else "",
             },
         })
         resp = jsonify({"queued": True, "card_id": card.id})
         resp.status_code = 202
         return apply_security_headers(resp)
+
+    @bp.route("/<card_id>/ready", methods=["POST"])
+    def set_card_ready(card_id: str) -> Response:
+        """Tick or untick a card's "ready to be worked on" flag.
+
+        A dedicated endpoint (instead of only a field on PUT) because this is a
+        one-click toggle on the card: it must not rewrite the description, and
+        it must report a change that did not happen as an error rather than as
+        success. The change is mirrored to Agent1 like any other card edit, so
+        the issue side sees the same approval the board shows.
+        """
+        data: Dict[str, Any] = request.get_json(silent=True) or {}
+        try:
+            ready = _parse_ready(data.get("ready"))
+        except ValueError as exc:
+            return jsonify({"error": str(exc)}), 400
+
+        card = current_store().set_card_ready(card_id, ready)
+        if card is None:
+            return jsonify({"error": "not found"}), 404
+
+        if _should_sync():
+            kb = _get_kanban_sync()
+            if kb:
+                kb.enqueue({
+                    "op": "card_update",
+                    "source_id": card.id,
+                    "payload": card.to_dict(),
+                })
+
+        return apply_security_headers(jsonify(card.to_dict()))
 
     @bp.route("/<card_id>", methods=["DELETE"])
     def delete_card_endpoint(card_id: str) -> Response:

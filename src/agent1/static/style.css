@@ -506,6 +506,69 @@ html, body {
 /* Confirm a successful copy without moving the layout. */
 .card-copy.copied { color: var(--accent); }
 
+/* Ready toggle: the user's go-ahead for the card. It sits on its own line
+   below the ID, stays visible without hover (it is a state, not a tool), and
+   is tinted with the accent only when ticked, so "not ready" stays calm. */
+.card-ready-row {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  margin-top: 8px;
+  font-size: 11px;
+  color: var(--muted);
+  cursor: pointer;
+  user-select: none;
+}
+.card-ready-row:hover { color: var(--text, var(--muted)); }
+.card-ready {
+  width: 13px;
+  height: 13px;
+  margin: 0;
+  accent-color: var(--accent);
+  cursor: pointer;
+}
+/* A ticked card states its readiness in the label, not only in the tick. */
+.card-ready:checked + .card-ready-label {
+  color: var(--accent);
+  font-weight: 600;
+}
+
+/* Tree view: readiness as a badge next to the status, so the same card does
+   not read differently in the two views. */
+.card-ready-badge {
+  display: inline-block;
+  margin-left: 6px;
+  padding: 1px 7px;
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.3px;
+  text-transform: uppercase;
+  vertical-align: middle;
+  white-space: nowrap;
+  color: var(--accent);
+  border: 1px solid var(--accent);
+  border-radius: 999px;
+  background: var(--tag-bg);
+}
+
+/* The same flag in the card editor. */
+.modal-ready-field {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 4px 0 12px;
+  font-size: 13px;
+  cursor: pointer;
+  user-select: none;
+}
+.modal-ready-field input[type="checkbox"] {
+  width: 15px;
+  height: 15px;
+  margin: 0;
+  accent-color: var(--accent);
+  cursor: pointer;
+}
+
 .card-tools { position: absolute; top: 6px; right: 6px; display: none; gap: 2px; }
 .card:hover .card-tools { display: flex; }
 /* The tree view renders a card's description in full; this preview is what

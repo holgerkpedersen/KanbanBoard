@@ -40,6 +40,17 @@ class Card:
     # Current workflow status for the card.  Must be one of VALID_STATUSES.
     # Default is "open".
     status: str = "open"
+    # The user's go-ahead for this card ("ready to be worked on").
+    #
+    # Ready answers a different question from ``status``: status says where the
+    # card *is* in the workflow, ready says whether the person who wrote it is
+    # finished writing it.  A card can sit in "Planned" and still be a draft.
+    # Unticking it parks a card without losing its column, which is why it is
+    # its own flag instead of an extra status value.
+    #
+    # Default is False: a card that appears on the board has not been approved
+    # yet, so nothing is worked on by surprise.
+    ready: bool = False
 
     def to_dict(self) -> Dict[str, Any]:
         return {
@@ -53,6 +64,7 @@ class Card:
             "created_at": self.created_at,
             "updated_at": self.updated_at,
             "status": self.status,
+            "ready": self.ready,
         }
 
 

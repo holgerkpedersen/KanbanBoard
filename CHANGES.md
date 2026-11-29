@@ -2,7 +2,31 @@
 
 All notable changes to this board app are documented here, newest first.
 
-## 2026-11-29 (latest) — Fix: tests no longer pollute the shared issue↔card map
+## 2026-11-29 (latest) — Feature: a card must be Ready before Agent1 is given it
+
+- **Problem.** Pressing the card's Work button sent whatever the card held,
+  including a description the user was still writing. `status` cannot express
+  "I have not finished writing this yet": a draft can sit in "Planned" and still
+  be incomplete, so there was no state that meant *this one is approved*.
+- **Fix.** `Card.ready` (default `False`) is the author's go-ahead, kept
+  deliberately separate from `status` — unticking it parks a card without
+  losing its column. `POST /api/cards/<id>/ready` toggles it in one click
+  without rewriting the description, the card editor carries the same field,
+  and the value persists with the board file (`to_dict`/`_load` round-trip).
+- **The gate.** `POST /api/cards/<id>/work` now refuses an unready card with
+  `409` and a message naming the fix, and queues **nothing** — the two sync
+  switches are still checked first, so "sync is off" is never masked by a
+  readiness problem the user would fix in vain.
+- **Validation.** Only a strict JSON boolean is accepted; `"false"` as a string
+  would silently mean *true*, so it is a `400` and the stored flag stays as it
+  was. The change is mirrored to Agent1 as a normal `card_update`.
+- **UI.** A Ready tick on the board (optimistic, reverted when the server
+  refuses), a Ready field in the editor, and a `ready` badge in the tree view,
+  so the same card does not read differently in the two views.
+- **Verified.** `tests/test_card_ready.py` (8 tests) drives the real routes and
+  reads the real queue file back through `kanban_sync.read_queue`.
+
+## 2026-11-29 — Fix: tests no longer pollute the shared issue↔card map
 
 - **Problem.** `kanban_sync.DATA_DIR` is `Path(os.environ.get("KANBAN_WORKING_DIR",
   "data"))` — a **relative** path resolved against the cwd at import time, and

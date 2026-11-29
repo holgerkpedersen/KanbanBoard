@@ -152,6 +152,12 @@
     var statusBadge =
       '<span class="' + statusClass(node.status) + '">' + (node.status || "open") + "</span>";
 
+    // A ticked card is the user's go-ahead for Agent1; say so where the card
+    // is listed, so the tree does not hide a state the board shows.
+    var readyBadge = node.ready
+      ? '<span class="card-ready-badge" title="Ready to be worked on">ready</span>'
+      : "";
+
     if (isChild) {
       html += '<div class="title">' + escHtml(node.title) + "</div>";
     } else {
@@ -160,6 +166,7 @@
         escHtml(node.title) +
         " " +
         statusBadge +
+        readyBadge +
         "</div>";
     }
 
@@ -372,6 +379,9 @@
     updateDescriptionCount();
     $("#card-tags").value = card ? (card.tags || []).join(", ") : "";
     $("#card-system").value = card ? card.system || "" : "";
+    // Ready is the same flag on both views: the tree edits the same cards.
+    var readyBox = $("#card-ready");
+    if (readyBox) readyBox.checked = Boolean(card && card.ready);
 
     // Status select — the tree view shows status badges, so it edits them too.
     var statusSelect = $("#card-status");
@@ -509,6 +519,8 @@
       var system = $("#card-system").value.trim();
       var status = ($("#card-status") && $("#card-status").value) || "open";
       var parentId = ($("#card-parent") && $("#card-parent").value) || "";
+      var readyBox = $("#card-ready");
+      var ready = Boolean(readyBox && readyBox.checked);
       var frameId = ($("#card-frame") && $("#card-frame").value) || (editing && editing.frameId);
       if (!title) return;
 
@@ -520,7 +532,8 @@
           tags: tags,
           system: system,
           status: status,
-          parent_id: parentId
+          parent_id: parentId,
+          ready: ready
         }).then(function () {
           // Frame changes go through the move endpoint: it keeps the frame's
           // card order in sync and tells Agent1's sync pipeline (the PUT
@@ -537,7 +550,8 @@
           tags: tags,
           system: system,
           status: status,
-          parent_id: parentId
+          parent_id: parentId,
+          ready: ready
         });
       }
 

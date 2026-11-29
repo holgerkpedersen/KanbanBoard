@@ -6,7 +6,7 @@ import time
 import uuid
 from typing import Any, Dict, List, Optional
 
-from .models import VALID_STATUSES, Card, Frame
+from .models import VALID_STATUSES, Card, Frame, now_iso
 from .move_check import reconcile_status
 
 #: Transient OS error codes worth retrying inside a guarded atomic write.
@@ -190,6 +190,7 @@ class BoardStore:
                 created_at=str(c.get("created_at", "")),
                 updated_at=str(c.get("updated_at", "")),
                 status=c.get("status", "open"),
+                ready=bool(c.get("ready", False)),
             )
             self._cards[card.id] = card
 
@@ -466,6 +467,22 @@ class BoardStore:
             if card.id in self._cards:
                 self._cards[card.id] = card
                 self._save()
+
+    def set_card_ready(self, card_id: str, ready: bool) -> Optional[Card]:
+        """Set the card's "ready to be worked on" flag; return the card.
+
+        Returns ``None`` when the card does not exist, so the caller can answer
+        404 instead of reporting a change that never happened. The flag is
+        stored on the card itself and therefore persists with the board file.
+        """
+        with self._lock:
+            card = self._cards.get(card_id)
+            if card is None:
+                return None
+            card.ready = bool(ready)
+            card.updated_at = now_iso()
+            self._save()
+            return card
 
     def delete_card(self, card_id: str) -> None:
         with self._lock:
